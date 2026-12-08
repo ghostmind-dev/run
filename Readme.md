@@ -6,7 +6,7 @@
 |---|---|
 | `run projects` | A full-screen dashboard: every project, its herdr workspace, its git state. Open, start and close workspaces from it |
 | `run routine <name>` | Runs a named command from the folder's `meta.json` |
-| `run herdr …` | Builds and closes herdr workspaces from the command line |
+| `run workspace …` | Builds and closes workspaces from the command line, in herdr or Rex, whichever the terminal runs in. `run herdr …` and `run rex …` name one |
 | `run kit` | A control panel for Claude: plugins, skills, agents and MCP servers, searched, inspected, turned on or off everywhere or per project |
 
 Everything `run` knows comes from a `meta.json` file in each project.
@@ -19,6 +19,7 @@ Everything `run` knows comes from a `meta.json` file in each project.
 - [For scripts and agents](#for-scripts-and-agents)
 - [Settings](#settings)
 - [Routines](#routines)
+- [herdr or Rex](#herdr-or-rex)
 - [Herdr workspaces](#herdr-workspaces)
 - [meta.json reference](#metajson-reference)
 - [Command reference](#command-reference)
@@ -247,6 +248,7 @@ run projects --json | jq -r '.projects[] | select(.changes != "clean" and .chang
 | `theme` | `T`, or shift+`,` | `navy`, `paper`, `forest`, `graphite`, or `terminal` (follows the terminal's own colours) |
 | `panes` | `f` in the pane view, or shift+`,` | Whether the pane view opens by tab (`tabs`) or as one list (`flat`) |
 | `hidden` | `,` on each screen | The columns left out, per screen: `projects`, `tabs`, `panes`, `flat` |
+| `hiddenNarrow` | `,` on each screen, in a terminal under 72 columns | The same, for a narrow terminal such as a phone. It starts with NAME, CHANGES and STATUS only, and the header drops the key hints (`?` lists them) |
 | `sort` | `o`, `O`, or a click on a column title | The column each screen is sorted by |
 | `colors` | `run herdr colors` | Whether projects show their colour in herdr's sidebar; on unless `false` |
 | `views`, `startView` | Editing the file | See [Views](#views) |
@@ -278,6 +280,16 @@ every command: `run -g routine morning`, `run -g herdr init home`, `run -g proje
 its own. It is the same as `run -p ~/.config/run <command>`, so commands run in that folder. Without the
 flag the global file is never read, and a folder without a `meta.json` says so. The flag also goes after
 the command: `run routine -g morning`.
+
+## herdr or Rex
+
+A workspace is built in [herdr](https://herdr.dev) or in [Rex](https://www.superlogical.com/rex), and both can be used side by side. In Rex a workspace is a session, a tab is a window and a pane is a block.
+
+- `run projects`, `run project …` and `run workspace …` (alias `run ws`) use the multiplexer the terminal runs in: herdr inside herdr, Rex inside Rex, Rex anywhere else. `RUN_MUX=herdr` or `RUN_MUX=rex` overrides the detection.
+- `run herdr …` and `run rex …` take the same subcommands and always use their own.
+- In `meta.json`, `herdr` and `rex` are two keys with the same shape. A file with only one of them is used for both, so a project is written once. Add the second key only when the two workspaces must differ.
+- Other machines: in herdr they are its saved machines (`herdr machine add`); in Rex they are its hosts with an `ssh://` address (`rex hosts add m1 ssh://m1`). Either way the machine lists its own folders with `run projects --json` over SSH; in Rex its sessions are read from here with `rex -S <host>`.
+- Rex has no project colours and no `focused` status.
 
 ## Herdr workspaces
 

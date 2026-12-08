@@ -1,10 +1,13 @@
 /**
  * @fileoverview Herdr workspace management module for @ghostmind/run
  *
- * This module provides commands for managing predefined herdr workspaces
- * (tabs and panes) for development workflows. A project maps to ONE herdr
- * workspace. Everything lives in herdr's default session, so the sidebar shows one
- * workspace per project.
+ * This module provides commands for managing predefined workspaces (tabs and
+ * panes) for development workflows, in herdr or in Rex (see mux.ts: a Rex
+ * session is a workspace, a window a tab, a block a pane). A project maps to
+ * ONE workspace, so the sidebar shows one per project. `run herdr …` and
+ * `run rex …` name their multiplexer; `run workspace …` uses the one the
+ * terminal runs in. A meta.json's `herdr` and `rex` keys hold the same shape,
+ * and one stands in for the other when it is missing.
  *
  * A workspace can be fully defined in a single meta.json or spread across
  * multiple meta.json files (each contributing tabs to the same workspace
@@ -47,6 +50,7 @@ import {
 } from '../utils/divers.ts';
 import chalk from 'npm:chalk@5.3.0';
 import { discoverProjects, readSettings, saveSettings } from './projects.tsx';
+import { backend, currentMux, setMux, workspacesOf, type Mux } from './mux.ts';
 
 ////////////////////////////////////////////////////////////////////////////////
 // INTERFACES
@@ -130,56 +134,6 @@ async function herdrJson(args: string[]): Promise<any> {
   return JSON.parse(output).result;
 }
 
-/**
- * Ensure the herdr server is running, starting it headless if needed
- */
-async function ensureServerRunning(): Promise<void> {
-  try {
-    await herdrJson(['workspace', 'list']);
-    return;
-  } catch {
-    // Server not running, start it headless
-  }
-
-  console.log(chalk.gray(`  🖥️  Starting herdr server...`));
-
-  // Detach fully via nohup so the server outlives this CLI process
-  const starter = new Deno.Command('sh', {
-    args: ['-c', 'nohup herdr server >/dev/null 2>&1 &'],
-    stdin: 'null',
-    stdout: 'null',
-    stderr: 'null',
-  }).spawn();
-  await starter.status;
-
-  for (let attempt = 0; attempt < 50; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    try {
-      await herdrJson(['workspace', 'list']);
-      return;
-    } catch {
-      // Not ready yet
-    }
-  }
-
-  throw new Error(`herdr server did not become ready in time`);
-}
-
-/**
- * The id of the workspace on screen, or null when the server is down
- */
-async function focusedWorkspaceId(): Promise<string | null> {
-  try {
-    const list = await herdrJson(['workspace', 'list']);
-    return (
-      (list?.workspaces ?? []).find((ws: any) => ws.focused)?.workspace_id ??
-      null
-    );
-  } catch {
-    return null;
-  }
-}
-
 // A workspace's own `focus: true` is the only thing that may move the person
 // to another workspace, and `init --no-focus` switches even that off.
 let isFocusAllowed = true;
@@ -198,11 +152,12 @@ let startProfile: string | null = null;
 let isFocusedOnPurpose = false;
 
 /**
- * Find running workspaces matching a label
+ * Find open workspaces matching a label
  */
-async function findWorkspacesByLabel(label: string): Promise<any[]> {
-  const list = await herdrJson(['workspace', 'list']);
-  return (list?.workspaces ?? []).filter((ws: any) => ws.label === label);
+async function findWorkspacesByLabel(label: string) {
+  return (await backend().list()).filter(
+    (workspace) => workspace.label === label
+  );
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -652,24 +607,15 @@ async function createTab(
     console.log(chalk.gray(`    📁 Creating tab: ${tabLabel}`));
   }
 
-  const tabArgs = [
-    'tab',
-    'create',
-    '--workspace',
+  const mux = backend();
+  const created = await mux.createTab(
     workspaceId,
-    '--cwd',
-    tabPath,
-    '--label',
     tabLabel,
-    '--no-focus',
-  ];
-  for (const [key, value] of Object.entries(tab.env ?? {})) {
-    tabArgs.push('--env', `${key}=${value}`);
-  }
-
-  const tabResult = await herdrJson(tabArgs);
-  const rootPaneId = tabResult.root_pane.pane_id;
-  const tabId = tabResult.tab.tab_id;
+    tabPath,
+    tab.env ?? {}
+  );
+  const rootPaneId = created.pane;
+  const tabId = created.tab;
 
   const sectionToProcess = sectionForTab(tab);
   if (!sectionToProcess) {
@@ -684,7 +630,7 @@ async function createTab(
     );
   }
 
-  // Build and execute the split plan. herdr pane ids are stable strings,
+  // Build and execute the split plan. pane ids are stable strings,
   // so planned pane ids map directly to real ids with no renumbering.
   const plan = buildSplitPlan(sectionToProcess);
   const paneIds = new Map<number, string>();
@@ -700,25 +646,14 @@ async function createTab(
 
       // Per-pane path/env override the tab defaults for the new pane
       const paneCwd = resolvePath(op.pane?.path, tabPath);
-      const splitArgs = [
-        'pane',
-        'split',
+      const newPaneId = await mux.split(
         fromPaneId,
-        '--direction',
         op.direction,
-        '--cwd',
         paneCwd,
-        '--no-focus',
-      ];
-      if (op.ratio !== undefined) {
-        splitArgs.push('--ratio', op.ratio.toFixed(2));
-      }
-      for (const [key, value] of Object.entries(op.pane?.env ?? {})) {
-        splitArgs.push('--env', `${key}=${value}`);
-      }
-
-      const splitResult = await herdrJson(splitArgs);
-      paneIds.set(op.resultPane, splitResult.pane.pane_id);
+        op.ratio,
+        op.pane?.env ?? {}
+      );
+      paneIds.set(op.resultPane, newPaneId);
     } else if (op.type === 'assign') {
       const paneId = paneIds.get(op.paneIndex);
       if (paneId) {
@@ -730,7 +665,7 @@ async function createTab(
   // Label panes with their configured names and surface their descriptions
   for (const [paneName, paneId] of paneMap.entries()) {
     try {
-      await herdrJson(['pane', 'rename', paneId, paneName]);
+      await mux.renamePane(paneId, paneName);
     } catch (error) {
       if (!isAppendMode) {
         console.log(
@@ -749,21 +684,18 @@ async function createTab(
     }
   }
 
-  // Post-pass: apply pane zoom and focus. Zooming a pane also focuses it;
-  // for focus without zoom, a zoom on/off round-trip is the only way to
-  // focus a specific pane by id (herdr's `pane focus` is directional-only).
+  // Post-pass: apply pane zoom and focus. Zooming a pane also focuses it.
   for (const [paneName, paneId] of paneMap.entries()) {
     const paneConfig = findPaneInSection(sectionToProcess, paneName);
     if (!paneConfig) continue;
 
     if (paneConfig.zoom) {
-      await herdrJson(['pane', 'zoom', paneId, '--on']);
+      await mux.zoomPane(paneId);
       if (!isAppendMode) {
         console.log(chalk.gray(`      🔍 Zoomed pane: ${paneName}`));
       }
     } else if (paneConfig.focus) {
-      await herdrJson(['pane', 'zoom', paneId, '--on']);
-      await herdrJson(['pane', 'zoom', paneId, '--off']);
+      await mux.focusPane(paneId);
       if (!isAppendMode) {
         console.log(chalk.gray(`      🎯 Focused pane: ${paneName}`));
       }
@@ -785,14 +717,14 @@ async function createTab(
         continue;
       }
 
-      await herdrJson(['pane', 'run', paneId, `run routine ${routine}`]);
+      await mux.type(paneId, `run routine ${routine}`);
       console.log(chalk.gray(`      ▶️  ${paneName}: run routine ${routine}`));
     }
   }
 
   // Focus the tab itself when requested
   if (tab.focus) {
-    await herdrJson(['tab', 'focus', tabId]);
+    await mux.focusTab(workspaceId, tabId);
     if (!isAppendMode) {
       console.log(chalk.gray(`      🎯 Focused tab: ${tabLabel}`));
     }
@@ -821,14 +753,15 @@ async function initHerdrWorkspace(
     return;
   }
 
-  if (!metaConfig.herdr || !metaConfig.herdr.workspaces) {
+  const mux = backend();
+  const herdrConfig: HerdrConfig = { workspaces: workspacesOf(metaConfig) };
+
+  if (herdrConfig.workspaces.length === 0) {
     console.log(
-      chalk.yellow(`⚠️  No herdr configuration found in ${metaConfig.name}`)
+      chalk.yellow(`⚠️  No workspace configuration found in ${metaConfig.name}`)
     );
     return;
   }
-
-  const herdrConfig: HerdrConfig = metaConfig.herdr;
 
   const filteredWorkspaces = herdrConfig.workspaces.filter(
     (workspace: HerdrWorkspace) => workspace.label === workspaceName
@@ -846,12 +779,12 @@ async function initHerdrWorkspace(
   if (!isAppendMode) {
     console.log(
       chalk.green(
-        `🚀 Initializing herdr workspace '${workspaceName}' for ${metaConfig.name}...`
+        `🚀 Initializing ${mux.name} workspace '${workspaceName}' for ${metaConfig.name}...`
       )
     );
   }
 
-  await ensureServerRunning();
+  await backend().ensureServer();
 
   // Handle reset (only once, in the non-append entry path; initAllHerdrWorkspaces
   // handles reset itself before looping)
@@ -868,7 +801,7 @@ async function initHerdrWorkspace(
     let autoTabId: string | null = null;
 
     if (existing.length > 0) {
-      workspaceId = existing[0].workspace_id;
+      workspaceId = existing[0].id;
       if (!isAppendMode) {
         console.log(
           chalk.gray(`  🗂️  Reusing workspace: ${workspaceName} (${workspaceId})`)
@@ -881,26 +814,18 @@ async function initHerdrWorkspace(
         );
       }
 
-      const createArgs = [
-        'workspace',
-        'create',
-        '--cwd',
-        basePath,
-        '--label',
+      const created = await mux.createWorkspace(
         workspaceName,
-        '--no-focus',
-      ];
-      for (const [key, value] of Object.entries(workspaceConfig.env ?? {})) {
-        createArgs.push('--env', `${key}=${value}`);
-      }
-
-      const created = await herdrJson(createArgs);
-      workspaceId = created.workspace.workspace_id;
-      autoTabId = created.tab.tab_id;
+        basePath,
+        workspaceConfig.env ?? {}
+      );
+      workspaceId = created.id;
+      autoTabId = created.autoTab;
     }
 
-    // Its colour mark in the sidebar, unless colours are switched off
+    // Its colour mark in herdr's sidebar, unless colours are switched off
     if (
+      mux.name === 'herdr' &&
       workspaceConfig.color &&
       COLORS.includes(workspaceConfig.color) &&
       readSettings().colors !== false
@@ -909,15 +834,7 @@ async function initHerdrWorkspace(
     }
 
     // Existing tab labels, to skip tabs that are already present
-    const tabList = await herdrJson([
-      'tab',
-      'list',
-      '--workspace',
-      workspaceId,
-    ]);
-    const existingTabLabels = new Set(
-      (tabList?.tabs ?? []).map((tab: any) => tab.label)
-    );
+    const existingTabLabels = new Set(await mux.tabLabels(workspaceId));
 
     let createdTabs = 0;
     for (const tab of workspaceConfig.tabs ?? []) {
@@ -946,13 +863,13 @@ async function initHerdrWorkspace(
     // A freshly created workspace comes with an automatic first tab; close it
     // once the configured tabs exist so only defined tabs remain
     if (autoTabId && createdTabs > 0) {
-      await herdrJson(['tab', 'close', autoTabId]);
+      await mux.closeTab(workspaceId, autoTabId);
     }
 
     // Focus the workspace when requested (init never steals focus otherwise)
     if (workspaceConfig.focus && isFocusAllowed) {
       isFocusedOnPurpose = true;
-      await herdrJson(['workspace', 'focus', workspaceId]);
+      await mux.focusWorkspace(workspaceId);
       if (!isAppendMode) {
         console.log(chalk.gray(`  🎯 Focused workspace: ${workspaceName}`));
       }
@@ -963,7 +880,7 @@ async function initHerdrWorkspace(
     console.log(
       chalk.green(`✅ Workspace '${workspaceName}' initialized successfully!`)
     );
-    console.log(chalk.cyan(`   To attach: run herdr attach`));
+    console.log(chalk.cyan(`   To attach: run ${backend().name} attach`));
   }
 }
 
@@ -982,7 +899,7 @@ async function initAllHerdrWorkspaces(
   const SRC = await getSrc();
 
   console.log(
-    chalk.green(`🔍 Discovering all herdr configurations in ${SRC}...`)
+    chalk.green(`🔍 Discovering all workspace configurations in ${SRC}...`)
   );
 
   // Discover all directories
@@ -997,20 +914,18 @@ async function initAllHerdrWorkspaces(
   // Find all meta.json files with herdr config AND filter for the requested workspace
   for (const directory of directories) {
     const metaConfig = await verifyIfMetaJsonExists(directory);
-    if (metaConfig?.herdr?.workspaces) {
-      const hasRequestedWorkspace = metaConfig.herdr.workspaces.some(
-        (workspace: any) => workspace.label === workspaceName
-      );
-      if (hasRequestedWorkspace) {
-        herdrConfigs.push({ path: directory, meta: metaConfig });
-      }
+    const hasRequestedWorkspace = workspacesOf(metaConfig).some(
+      (workspace: any) => workspace.label === workspaceName
+    );
+    if (hasRequestedWorkspace) {
+      herdrConfigs.push({ path: directory, meta: metaConfig });
     }
   }
 
   if (herdrConfigs.length === 0) {
     console.error(
       chalk.yellow(
-        `⚠️  No herdr configurations found for workspace '${workspaceName}' in project`
+        `⚠️  No configurations found for workspace '${workspaceName}' in project`
       )
     );
     Deno.exit(1);
@@ -1018,11 +933,11 @@ async function initAllHerdrWorkspaces(
 
   console.log(
     chalk.blue(
-      `📦 Found ${herdrConfigs.length} herdr configurations with workspace '${workspaceName}'`
+      `📦 Found ${herdrConfigs.length} configurations with workspace '${workspaceName}'`
     )
   );
 
-  await ensureServerRunning();
+  await backend().ensureServer();
 
   // Handle reset if requested
   if (reset) {
@@ -1042,7 +957,7 @@ async function initAllHerdrWorkspaces(
       `✅ All configurations processed for workspace '${workspaceName}'!`
     )
   );
-  console.log(chalk.cyan(`   To attach: run herdr attach`));
+  console.log(chalk.cyan(`   To attach: run ${backend().name} attach`));
 }
 
 /**
@@ -1052,12 +967,12 @@ async function closeWorkspacesByLabel(
   label: string,
   quiet: boolean = false
 ): Promise<void> {
-  let matches: any[] = [];
+  let matches: Awaited<ReturnType<typeof findWorkspacesByLabel>> = [];
   try {
     matches = await findWorkspacesByLabel(label);
   } catch {
     if (!quiet) {
-      console.log(chalk.yellow(`⚠️  herdr server is not running`));
+      console.log(chalk.yellow(`⚠️  ${backend().name} server is not running`));
     }
     return;
   }
@@ -1070,11 +985,11 @@ async function closeWorkspacesByLabel(
   }
 
   for (const workspace of matches) {
-    await herdrJson(['workspace', 'close', workspace.workspace_id]);
+    await backend().closeWorkspace(workspace.id);
     if (!quiet) {
       console.log(
         chalk.green(
-          `✅ Workspace '${label}' (${workspace.workspace_id}) closed`
+          `✅ Workspace '${label}' (${workspace.id}) closed`
         )
       );
     }
@@ -1085,19 +1000,36 @@ async function closeWorkspacesByLabel(
 // MAIN ENTRY POINT
 ////////////////////////////////////////////////////////////////////////////////
 
-export default async function herdr(program: any) {
-  const herdr = program.command('herdr');
-  herdr.description('herdr workspace management commands');
+/**
+ * Register the workspace commands three times: `run herdr …` and `run rex …`
+ * each name their multiplexer, `run workspace …` uses the one this terminal
+ * runs in
+ */
+export default async function herdr(program: any): Promise<void> {
+  register(
+    program.command('workspace').alias('ws'),
+    null,
+    "the project workspace, in the multiplexer this terminal runs in (herdr or Rex)"
+  );
+  register(program.command('herdr'), 'herdr', 'herdr workspace management commands');
+  register(program.command('rex'), 'rex', 'Rex workspace (session) management commands');
+}
+
+function register(group: any, mux: Mux | null, description: string): void {
+  const name = mux ?? 'the current multiplexer';
+  group.description(description);
+  // A group that names its multiplexer uses it whatever the terminal is
+  group.hook('preAction', () => setMux(mux));
 
   ////////////////////////////////////////////////////////////////////////////
   // INIT COMMAND
   ////////////////////////////////////////////////////////////////////////////
 
-  herdr
+  group
     .command('init')
-    .description('initialize herdr workspace from meta.json configurations')
+    .description(`initialize a workspace in ${name} from meta.json configurations`)
     .argument('<workspace>', 'workspace label to create/append to')
-    .option('--all', 'process all herdr configurations found in the project')
+    .option('--all', 'process all workspace configurations found in the project')
     .option('--reset', 'close and rebuild the workspace if it exists')
     .option('--start', 'run each new pane\'s routine once it is built')
     .option(
@@ -1130,10 +1062,11 @@ export default async function herdr(program: any) {
 
           // Focusing a pane or a tab of the new workspace makes herdr switch
           // to that workspace. That is a side effect, not a request: note
-          // where the person is, and bring them back afterwards.
+          // where the person is, and bring them back afterwards. Rex never
+          // moves the app, so it has nothing to bring back.
           isFocusAllowed = options.focus !== false;
           isFocusedOnPurpose = false;
-          const focusedBefore = await focusedWorkspaceId();
+          const focusedBefore = await backend().focusedId();
 
           if (all) {
             await initAllHerdrWorkspaces(
@@ -1152,14 +1085,14 @@ export default async function herdr(program: any) {
           }
 
           if (focusedBefore && !isFocusedOnPurpose) {
-            const focusedAfter = await focusedWorkspaceId();
+            const focusedAfter = await backend().focusedId();
             if (focusedAfter !== focusedBefore) {
-              await herdrJson(['workspace', 'focus', focusedBefore]);
+              await backend().focusWorkspace(focusedBefore);
             }
           }
         } catch (error) {
           console.error(
-            chalk.red('❌ Error initializing herdr workspace:'),
+            chalk.red(`❌ Error initializing ${currentMux()} workspace:`),
             error
           );
           Deno.exit(1);
@@ -1171,10 +1104,10 @@ export default async function herdr(program: any) {
   // ATTACH COMMAND
   ////////////////////////////////////////////////////////////////////////////
 
-  herdr
+  group
     .command('attach')
-    .description('attach to herdr (optionally focusing a workspace)')
-    .argument('[workspace]', 'workspace label to focus after attaching')
+    .description(`show ${name} (optionally focusing a workspace)`)
+    .argument('[workspace]', 'workspace label to focus')
     .action(async (workspaceName?: string) => {
       try {
         $.verbose = false;
@@ -1183,15 +1116,24 @@ export default async function herdr(program: any) {
           try {
             const matches = await findWorkspacesByLabel(workspaceName);
             if (matches.length > 0) {
-              await herdrJson([
-                'workspace',
-                'focus',
-                matches[0].workspace_id,
-              ]);
+              await backend().focusWorkspace(matches[0].id);
+            } else if (currentMux() === 'rex') {
+              console.log(chalk.yellow(`⚠️  Workspace '${workspaceName}' not found`));
             }
-          } catch {
-            // Server not running yet; plain attach below will start it
+          } catch (error) {
+            // herdr: server not running yet; plain attach below will start it
+            if (currentMux() === 'rex') throw error;
           }
+        }
+
+        // Rex is the terminal itself: there is nothing to attach to
+        if (currentMux() === 'rex') {
+          if (!workspaceName) {
+            console.log(
+              chalk.cyan('Rex is the terminal: name a workspace to switch to it')
+            );
+          }
+          return;
         }
 
         const attach = new Deno.Command('herdr', {
@@ -1201,7 +1143,7 @@ export default async function herdr(program: any) {
         }).spawn();
         await attach.status;
       } catch (error) {
-        console.error(chalk.red(`❌ Error attaching to herdr:`, error));
+        console.error(chalk.red(`❌ Error attaching to ${currentMux()}:`, error));
         Deno.exit(1);
       }
     });
@@ -1210,9 +1152,9 @@ export default async function herdr(program: any) {
   // TERMINATE COMMAND
   ////////////////////////////////////////////////////////////////////////////
 
-  herdr
+  group
     .command('terminate')
-    .description('close a herdr workspace')
+    .description('close a workspace')
     .argument('<workspace>', 'workspace label to close')
     .action(async (workspaceName: string) => {
       try {
@@ -1221,7 +1163,7 @@ export default async function herdr(program: any) {
       } catch (error) {
         console.error(
           chalk.red(
-            `❌ Error terminating herdr workspace '${workspaceName}':`,
+            `❌ Error terminating ${currentMux()} workspace '${workspaceName}':`,
             error
           )
         );
@@ -1233,13 +1175,18 @@ export default async function herdr(program: any) {
   // COLORS COMMAND
   ////////////////////////////////////////////////////////////////////////////
 
-  herdr
+  group
     .command('colors')
     .description("show or hide each project's colour in herdr's sidebar")
     .argument('[state]', 'on, off or toggle (default: toggle)')
     .action(async (state?: string) => {
       try {
         $.verbose = false;
+        // Rex's sidebar has no mark a command can set
+        if (currentMux() === 'rex') {
+          console.log(chalk.yellow('Rex shows no project colours: herdr only'));
+          return;
+        }
         const wasOn = readSettings().colors !== false;
         const isOn = state === 'on' ? true : state === 'off' ? false : !wasOn;
         saveSettings({ colors: isOn });
@@ -1259,27 +1206,26 @@ export default async function herdr(program: any) {
   // LIST COMMAND
   ////////////////////////////////////////////////////////////////////////////
 
-  herdr
+  group
     .command('list')
-    .description('list open herdr workspaces')
+    .description('list open workspaces')
     .action(async () => {
       try {
         $.verbose = false;
-        const list = await herdrJson(['workspace', 'list']);
-        const workspaces: any[] = list?.workspaces ?? [];
+        const workspaces = await backend().list();
 
         if (workspaces.length === 0) {
-          console.log(chalk.yellow('No herdr workspaces open'));
+          console.log(chalk.yellow(`No ${currentMux()} workspaces open`));
           return;
         }
 
         for (const workspace of workspaces) {
           console.log(
-            `${workspace.workspace_id}  ${workspace.label}  (${workspace.tab_count} tabs, ${workspace.pane_count} panes)`
+            `${workspace.id}  ${workspace.label}  (${workspace.tabCount} tabs, ${workspace.paneCount} panes)`
           );
         }
       } catch {
-        console.log(chalk.yellow('herdr server is not running'));
+        console.log(chalk.yellow(`${currentMux()} server is not running`));
       }
     });
 }

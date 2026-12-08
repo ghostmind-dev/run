@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Starts herdr again from nothing: closes every workspace, makes sure the hub (the `run`
+# Starts the multiplexer in use (herdr or Rex, whichever `run` detects) again from nothing:
+# closes every workspace, makes sure the hub (the `run`
 # project) has one, then builds the workspaces asked for.
 #   reset.sh [--dry-run] [<project>[:<profile>|:all]]...
 #     <project>            build its workspace, start nothing
@@ -23,7 +24,9 @@ done
 command -v jq >/dev/null || { echo "reset.sh: jq is required" >&2; exit 1; }
 
 projects="$(RUN_NO_MACHINES=1 run projects --json)" || { echo "reset.sh: run projects --json failed" >&2; exit 1; }
-[ "$(jq -r '.herdr.isRunning' <<<"$projects")" = true ] || { echo "reset.sh: herdr is not running" >&2; exit 1; }
+mux="$(jq -r '.mux // "herdr"' <<<"$projects")"
+[ "$(jq -r '.herdr.isRunning' <<<"$projects")" = true ] || { echo "reset.sh: $mux is not running" >&2; exit 1; }
+echo "== In $mux"
 
 # Two folders can carry the same project name: the one whose folder has that name wins.
 project() {
@@ -44,7 +47,7 @@ for spec in ${specs[@]+"${specs[@]}"}; do
     echo "reset.sh: no project named $name" >&2; bad=1; continue
   fi
   if [ "$(jq -r '.status' <<<"$p")" = "no herdr" ]; then
-    echo "reset.sh: $name defines no herdr workspace" >&2; bad=1; continue
+    echo "reset.sh: $name defines no workspace" >&2; bad=1; continue
   fi
   if [ -n "$profile" ] && [ "$profile" != all ] &&
     ! jq -e --arg f "$profile" 'any(.routines[]; .profiles | index($f))' <<<"$p" >/dev/null; then
@@ -55,14 +58,14 @@ for spec in ${specs[@]+"${specs[@]}"}; do
 done
 [ "$bad" = 0 ] || { echo "reset.sh: nothing was closed" >&2; exit 2; }
 
-here="${HERDR_WORKSPACE_ID:-}"
 hub_kept=0
 
 echo "== Closed"
 closed=0
-while IFS=$'\t' read -r id label; do
+while IFS=$'\t' read -r id label status; do
   [ -n "$id" ] || continue
-  if [ "$id" = "$here" ]; then
+  # `here` is the workspace this terminal is in, as `run` reads it in either multiplexer
+  if [ "$status" = here ]; then
     echo "  kept    $label ($id): this session runs in it"
     [ "$label" = "$HUB" ] && hub_kept=1
     continue
@@ -70,12 +73,13 @@ while IFS=$'\t' read -r id label; do
   closed=1
   if [ "$dry" = 1 ]; then
     echo "  would close  $label ($id)"
-  elif herdr workspace close "$id" >/dev/null 2>&1; then
+  elif run "$mux" terminate "$label" >/dev/null 2>&1; then
     echo "  closed  $label ($id)"
   else
     echo "  ! could not close $label ($id)"
   fi
-done < <(herdr workspace list | jq -r '.result.workspaces[] | [.workspace_id, .label] | @tsv')
+done < <(jq -r '.projects[] | select(.machine == "local" and .workspace != null)
+  | [.workspace.id, .workspace.label, .status] | @tsv' <<<"$projects")
 [ "$closed" = 1 ] || echo "  nothing else was open"
 
 build() { # label path profile
@@ -87,7 +91,7 @@ build() { # label path profile
   esac
   if [ "$dry" = 1 ]; then
     echo "  would build  $label ($path): $what"
-  elif out="$(cd "$path" && run herdr init "$label" "${args[@]}" 2>&1)"; then
+  elif out="$(cd "$path" && run "$mux" init "$label" "${args[@]}" 2>&1)"; then
     echo "  built   $label ($path): $what"
   else
     echo "  ! $label failed: $(tail -1 <<<"$out")"

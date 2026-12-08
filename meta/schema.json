@@ -74,8 +74,22 @@
       "description": "Names of the groups this project belongs to: sets of projects worked on together, wherever their folders are. Set on a 'project' meta.json only."
     },
     "herdr": {
+      "$ref": "#/$defs/workspaces",
+      "description": "The project's workspace, as built in herdr. 'herdr' and 'rex' hold the same shape and one of them is enough: with no 'rex' key this one is also used in Rex. Write both only when the two workspaces must differ."
+    },
+    "rex": {
+      "$ref": "#/$defs/workspaces",
+      "description": "The project's workspace, as built in Rex (a workspace is a Rex session, a tab a window, a pane a block). 'rex' and 'herdr' hold the same shape and one of them is enough: with no 'herdr' key this one is also used in herdr. Write both only when the two workspaces must differ."
+    }
+  },
+  "required": [
+    "id",
+    "name"
+  ],
+  "$defs": {
+    "workspaces": {
       "type": "object",
-      "description": "Herdr workspace configuration. A project maps to one herdr workspace. Multiple meta.json files can contribute tabs to the same workspace label (assembled with --all).",
+      "description": "Workspace configuration for a multiplexer: herdr, or Rex (where a workspace is a session, a tab a window and a pane a block). A project maps to one workspace. Multiple meta.json files can contribute tabs to the same workspace label (assembled with --all).",
       "properties": {
         "workspaces": {
           "type": "array",
@@ -93,7 +107,7 @@
               "color": {
                 "type": "string",
                 "enum": ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"],
-                "description": "The project's colour: a mark beside the workspace in herdr's sidebar. Set on the project's own meta.json. Switched on and off for every workspace with 'run herdr colors'."
+                "description": "The project's colour: a mark beside the workspace in herdr's sidebar (Rex shows none). Set on the project's own meta.json. Switched on and off for every workspace with 'run herdr colors'."
               },
               "env": {
                 "type": "object",
@@ -145,13 +159,13 @@
                       "description": "Layout mode: 'sections' for hierarchical layouts, 'grid' for predefined arrangements, 'compact' for minimal configuration"
                     },
                     "section": {
-                      "$ref": "#/$defs/herdrSection"
+                      "$ref": "#/$defs/section"
                     },
                     "grid": {
-                      "$ref": "#/$defs/herdrGrid"
+                      "$ref": "#/$defs/grid"
                     },
                     "compact": {
-                      "$ref": "#/$defs/herdrCompact"
+                      "$ref": "#/$defs/compact"
                     }
                   },
                   "required": [
@@ -167,16 +181,10 @@
           }
         }
       }
-    }
-  },
-  "required": [
-    "id",
-    "name"
-  ],
-  "$defs": {
-    "herdrPane": {
+    },
+    "pane": {
       "type": "object",
-      "description": "A herdr pane: where it sits, what it is for, and optionally the routine it usually runs.",
+      "description": "A pane (a Rex block): where it sits, what it is for, and optionally the routine it usually runs.",
       "properties": {
         "name": {
           "type": "string",
@@ -188,7 +196,7 @@
         },
         "routine": {
           "type": "string",
-          "description": "Name of the routine this pane usually runs, from the `routines` of the same meta.json. `run herdr init --start` types `run routine <name>` into the pane; without --start the pane stays an empty shell. One routine per pane: anything else is typed by hand."
+          "description": "Name of the routine this pane usually runs, from the `routines` of the same meta.json. `run workspace init --start` types `run routine <name>` into the pane; without --start the pane stays an empty shell. One routine per pane: anything else is typed by hand."
         },
         "profiles": {
           "type": "array",
@@ -197,7 +205,7 @@
             "pattern": "^\\S+$"
           },
           "uniqueItems": true,
-          "description": "Names of the profiles this pane's routine is part of: a profile is a set of routines started together (for example 'web'). A name has no spaces. A pane can be in several profiles. Only meaningful on a pane that names a `routine`. Picked in the dashboard's Open question, or with `run herdr init --start --profile <name>`."
+          "description": "Names of the profiles this pane's routine is part of: a profile is a set of routines started together (for example 'web'). A name has no spaces. A pane can be in several profiles. Only meaningful on a pane that names a `routine`. Picked in the dashboard's Open question, or with `run workspace init --start --profile <name>`."
         },
         "size": {
           "type": "string",
@@ -229,7 +237,7 @@
       ],
       "additionalProperties": false
     },
-    "herdrSection": {
+    "section": {
       "type": "object",
       "description": "A section defines how to split space - either containing panes or other sections",
       "properties": {
@@ -253,11 +261,11 @@
           "items": {
             "oneOf": [
               {
-                "$ref": "#/$defs/herdrSection",
+                "$ref": "#/$defs/section",
                 "description": "Nested section"
               },
               {
-                "$ref": "#/$defs/herdrPane",
+                "$ref": "#/$defs/pane",
                 "description": "Terminal pane"
               }
             ]
@@ -270,7 +278,7 @@
       ],
       "additionalProperties": false
     },
-    "herdrGrid": {
+    "grid": {
       "type": "object",
       "description": "Predefined grid layout with auto-fill support for missing panes",
       "properties": {
@@ -290,7 +298,7 @@
           "description": "Pane definitions. Missing panes will be auto-generated with default names.",
           "minItems": 1,
           "items": {
-            "$ref": "#/$defs/herdrPane"
+            "$ref": "#/$defs/pane"
           }
         }
       },
@@ -300,7 +308,7 @@
       ],
       "additionalProperties": false
     },
-    "herdrCompact": {
+    "compact": {
       "type": "object",
       "description": "Compact grid layout with minimal configuration. Panes are an ordered array (top-left to bottom-right); each entry is either just a pane name, or an object with a name and a description of how to use the pane.",
       "properties": {
@@ -326,7 +334,7 @@
                 "description": "Pane name"
               },
               {
-                "$ref": "#/$defs/herdrPane"
+                "$ref": "#/$defs/pane"
               }
             ]
           }

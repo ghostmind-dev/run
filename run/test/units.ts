@@ -2,6 +2,7 @@ import { assertEquals } from 'jsr:@std/assert';
 import { join } from 'node:path';
 import { discoverProjects } from '../lib/projects.tsx';
 import { planStart, profilesOf } from '../lib/start.ts';
+import { currentMux, setMux, workspacesOf } from '../lib/mux.ts';
 
 async function writeMeta(folder: string, meta: Record<string, unknown>) {
   await Deno.mkdir(folder, { recursive: true });
@@ -138,4 +139,45 @@ Deno.test('planStart leaves a busy pane alone and starts the idle ones of the pr
 
   assertEquals(planStart(routines, panes, null).busy.length, 2);
   assertEquals(profilesOf(routines), ['mcp', 'ios']);
+});
+
+Deno.test('a meta.json with one of herdr and rex is used for both', () => {
+  const herdr = [{ label: 'a', tabs: [] }];
+  const rex = [{ label: 'b', tabs: [] }];
+
+  assertEquals(workspacesOf({ herdr: { workspaces: herdr } }, 'rex'), herdr);
+  assertEquals(workspacesOf({ rex: { workspaces: rex } }, 'herdr'), rex);
+  assertEquals(
+    workspacesOf({ herdr: { workspaces: herdr }, rex: { workspaces: rex } }, 'rex'),
+    rex
+  );
+  assertEquals(workspacesOf({}, 'rex'), []);
+});
+
+Deno.test('the multiplexer is the one named, else the one the terminal runs in', () => {
+  const saved = ['RUN_MUX', 'HERDR_ENV', 'REX_BLOCK', 'TERM_PROGRAM'].map(
+    (name) => [name, Deno.env.get(name)] as const
+  );
+  const set = (values: Record<string, string>) => {
+    for (const [name] of saved) Deno.env.delete(name);
+    for (const [name, value] of Object.entries(values)) Deno.env.set(name, value);
+  };
+
+  try {
+    set({});
+    assertEquals(currentMux(), 'rex');
+    set({ REX_BLOCK: 'block:1' });
+    assertEquals(currentMux(), 'rex');
+    // herdr running inside a Rex terminal is the one on screen
+    set({ REX_BLOCK: 'block:1', HERDR_ENV: '1' });
+    assertEquals(currentMux(), 'herdr');
+    set({ HERDR_ENV: '1', RUN_MUX: 'rex' });
+    assertEquals(currentMux(), 'rex');
+    setMux('herdr');
+    assertEquals(currentMux(), 'herdr');
+  } finally {
+    setMux(null);
+    set({});
+    for (const [name, value] of saved) if (value !== undefined) Deno.env.set(name, value);
+  }
 });
