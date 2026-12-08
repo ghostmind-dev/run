@@ -20,6 +20,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'npm:react@18.3.1';
 import { Box, render, Text, useApp, useInput, useStdout } from 'npm:ink@5.2.1';
 import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
+import {
+  backend,
+  currentMux,
+  ownWorkspaceId,
+  readMuxMachines,
+  readMuxPanes,
+  readMuxState,
+  workspacesOf,
+  type MuxMachine,
+  type MuxState,
+  type MuxWorkspace,
+} from './mux.ts';
 
 ////////////////////////////////////////////////////////////////////////////////
 // TYPE DEFINITIONS
@@ -82,7 +94,7 @@ export interface TabSource {
   tab: string;
   /** Folder of that meta.json */
   path: string;
-  /** Names of its routines, less the ones that only manage herdr itself */
+  /** Names of its routines, less the ones that only manage herdr or Rex itself */
   routines: string[];
 }
 
@@ -107,27 +119,15 @@ export interface PaneState {
 }
 
 /**
- * A workspace as `herdr workspace list` reports it
+ * An open workspace, as `herdr workspace list` reports it; a Rex session is
+ * read into the same shape
  */
-export interface HerdrWorkspaceState {
-  workspace_id: string;
-  label: string;
-  number: number;
-  tab_count: number;
-  pane_count: number;
-  agent_status: string;
-  focused: boolean;
-  /** The coding agents in its panes, each with its own state */
-  agents: { kind: string; status: string }[];
-}
+export type HerdrWorkspaceState = MuxWorkspace;
 
 /**
- * The state of the herdr server
+ * The state of the multiplexer's server
  */
-export interface HerdrState {
-  isRunning: boolean;
-  workspaces: HerdrWorkspaceState[];
-}
+export type HerdrState = MuxState;
 
 /**
  * One line of the dashboard's table: a project, or a herdr workspace that
@@ -246,8 +246,8 @@ export async function discoverProjects(root: string): Promise<Project[]> {
       name: meta.name ?? path.split('/').pop(),
       path,
       folder: relative(root, path).split('/')[0],
-      label: meta.herdr?.workspaces?.[0]?.label ?? null,
-      color: meta.herdr?.workspaces?.[0]?.color,
+      label: workspacesOf(meta)[0]?.label ?? null,
+      color: workspacesOf(meta)[0]?.color,
       apps: [],
       routines: [],
       tabs: [],
@@ -287,7 +287,7 @@ export async function discoverProjects(root: string): Promise<Project[]> {
     );
     if (!owner) continue;
 
-    for (const workspace of meta.herdr?.workspaces ?? []) {
+    for (const workspace of workspacesOf(meta)) {
       if (workspace.label !== owner.label) continue;
       for (const tab of workspace.tabs ?? []) {
         // `run herdr init` prefixes a tab's label with its app's name
@@ -298,7 +298,7 @@ export async function discoverProjects(root: string): Promise<Project[]> {
           tab: tabLabel,
           path,
           routines: Object.keys(meta.routines ?? {}).filter(
-            (name) => !/herdr/.test(name)
+            (name) => !/herdr|^rex_|^workspace_/.test(name)
           ),
         });
       }
@@ -474,64 +474,22 @@ export async function capture(
 }
 
 /**
- * Run a herdr command against this machine's server, or a saved machine's
- * (`herdr --machine <label>`), so a pane there is reached like one here
- */
-function herdrOn(machine: string | null, args: string[]) {
-  return capture('herdr', machine ? ['--machine', machine, ...args] : args);
-}
-
-/**
- * Read the state of the herdr server
+ * Read the open workspaces of the multiplexer in use, herdr or Rex
  *
- * @returns Whether the server answers, and its open workspaces
+ * @returns Whether its server answers, and its open workspaces
  */
-export async function readHerdrState(): Promise<HerdrState> {
-  const [list, agentList] = await Promise.all([
-    capture('herdr', ['workspace', 'list']),
-    capture('herdr', ['agent', 'list']),
-  ]);
-
-  if (!list.isOk) {
-    return { isRunning: false, workspaces: [] };
-  }
-
-  try {
-    // A workspace's own agent_status reads "unknown" when it holds no agent
-    // at all, so which workspaces have one comes from the agents themselves
-    let agents: any[] = [];
-    try {
-      agents = JSON.parse(agentList.output).result?.agents ?? [];
-    } catch {
-      // No agent list: every workspace shows as having none
-    }
-
-    const workspaces: any[] = JSON.parse(list.output).result?.workspaces ?? [];
-    return {
-      isRunning: true,
-      workspaces: workspaces.map((workspace) => ({
-        ...workspace,
-        agents: agents
-          .filter((agent) => agent.workspace_id === workspace.workspace_id)
-          .map((agent) => ({
-            kind: agent.agent ?? 'agent',
-            status: agent.agent_status ?? 'unknown',
-          })),
-      })),
-    };
-  } catch {
-    return { isRunning: false, workspaces: [] };
-  }
+export function readHerdrState(): Promise<HerdrState> {
+  return readMuxState();
 }
 
 /**
  * Read what every pane of an open workspace is doing
  *
- * @param workspaceId - The herdr workspace
+ * @param workspaceId - The workspace
  * @param routines - The routines the project's panes name
  * @param sources - Where each tab of the project's workspace is defined
- * @param machine - The saved machine the workspace is on; null for this one
- * @returns One entry per pane, in herdr's order
+ * @param machine - The saved herdr machine the workspace is on; null for this one
+ * @returns One entry per pane, in the multiplexer's order
  */
 export async function readPanes(
   workspaceId: string,
@@ -539,65 +497,34 @@ export async function readPanes(
   sources: TabSource[] = [],
   machine: string | null = null
 ): Promise<PaneState[]> {
-  const parse = (output: string) => {
-    try {
-      return JSON.parse(output).result ?? {};
-    } catch {
-      return {};
-    }
-  };
-
-  const [tabList, paneList] = await Promise.all([
-    herdrOn(machine, ['tab', 'list', '--workspace', workspaceId]),
-    herdrOn(machine, ['pane', 'list', '--workspace', workspaceId]),
-  ]);
-  const tabs: any[] = parse(tabList.output).tabs ?? [];
-  const panes: any[] = parse(paneList.output).panes ?? [];
-
-  return await Promise.all(
-    panes.map(async (pane) => {
-      const tab = tabs.find((entry) => entry.tab_id === pane.tab_id);
-      const tabLabel: string = tab?.label ?? pane.tab_id;
-      const name: string = pane.label ?? '-';
-
-      const info =
-        parse(
-          (
-            await herdrOn(machine, [
-              'pane',
-              'process-info',
-              '--pane',
-              pane.pane_id,
-            ])
-          ).output
-        ).process_info ?? {};
-      const isIdle =
-        info.foreground_process_group_id === undefined ||
-        info.foreground_process_group_id === info.shell_pid;
-      const leader = (info.foreground_processes ?? []).find(
-        (process: any) => process.pid === info.foreground_process_group_id
-      );
-
-      return {
-        paneId: pane.pane_id,
-        tab: tabLabel,
-        name,
-        cwd: pane.cwd ?? '',
-        routine:
-          routines.find(
-            (routine) => routine.tab === tabLabel && routine.pane === name
-          ) ?? null,
-        source: sources.find((source) => source.tab === tabLabel) ?? null,
-        isIdle,
-        isAgent: !!pane.agent,
-        running: pane.agent
-          ? `${pane.agent} (${pane.agent_status})`
-          : isIdle
-            ? ''
-            : (leader?.cmdline ?? 'running'),
-      };
-    })
+  // Another machine is one the multiplexer in use has saved
+  const panes = await readMuxPanes(
+    workspaceId,
+    machine,
+    currentMux()
   );
+
+  return panes.map((pane) => ({
+    paneId: pane.paneId,
+    tab: pane.tab,
+    name: pane.name,
+    cwd: pane.cwd,
+    routine:
+      routines.find(
+        (routine) => routine.tab === pane.tab && routine.pane === pane.name
+      ) ?? null,
+    source: sources.find((source) => source.tab === pane.tab) ?? null,
+    isIdle: pane.isIdle,
+    isAgent: !!pane.agent,
+    running: pane.agent ? `${pane.agent} (${pane.agentStatus})` : pane.cmdline,
+  }));
+}
+
+/**
+ * Type a command into a pane, here or on a saved herdr machine
+ */
+function typeInPane(machine: string | null, paneId: string, command: string) {
+  return backend().type(paneId, command, machine);
 }
 
 /**
@@ -620,34 +547,26 @@ function lastLine(output: string): string {
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * A machine saved in herdr (`herdr machine add`): its label and SSH target
+ * A machine saved in the multiplexer in use (`herdr machine add`, or
+ * `rex hosts add` with an `ssh://` address): its label and SSH target
  */
-export interface Machine {
-  label: string;
-  target: string;
-}
+export type Machine = MuxMachine;
 
 /**
- * The saved herdr machines the dashboard also lists. None when herdr has
+ * The saved machines the dashboard also lists. None when the multiplexer has
  * none, or when RUN_NO_MACHINES is set (which is how a machine is asked for
  * its own projects without asking further).
  */
 export async function readMachines(): Promise<Machine[]> {
   if (Deno.env.get('RUN_NO_MACHINES')) return [];
-  const { isOk, output } = await capture('herdr', ['machine', 'list', '--json']);
-  if (!isOk) return [];
-  try {
-    return (JSON.parse(output) as any[])
-      .filter((machine) => machine.enabled !== false && machine.target)
-      .map((machine) => ({ label: machine.label, target: machine.target }));
-  } catch {
-    return [];
-  }
+  return await readMuxMachines();
 }
 
-// A command sent over SSH has a bare PATH: name where run, herdr and deno live
+// A command sent over SSH has a bare PATH: name where run, herdr, deno and
+// rex (the CLI the Rex app installs with its server) live
 const REMOTE_PATH =
-  'PATH="$HOME/.deno/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"';
+  'PATH="$HOME/.deno/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:' +
+  '$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:$PATH"';
 
 /**
  * Run a command on a saved machine, without ever asking for a password
@@ -686,7 +605,17 @@ async function readMachineRows(machine: Machine): Promise<Row[] | null> {
     return null;
   }
 
-  return listed.map((entry) => {
+  // In Rex the sessions of the machine are read from here (`rex -S`), so the
+  // machine only has to list its folders: whatever `run` it has, and whatever
+  // multiplexer that one looks at, its own idea of what is open is left out
+  const sessions =
+    currentMux() === 'rex' ? (await readMuxState('rex', machine.label)).workspaces : null;
+  if (sessions) {
+    listed = listed.filter((entry) => entry.path);
+    for (const entry of listed) entry.workspace = null;
+  }
+
+  const rows: Row[] = listed.map((entry) => {
     // A project without a herdr workspace of its own cannot be opened
     const label: string | null =
       entry.status === 'no herdr'
@@ -738,6 +667,35 @@ async function readMachineRows(machine: Machine): Promise<Row[] | null> {
         : null,
     };
   });
+  if (!sessions) return rows;
+
+  // A session is its project's when it carries the project's label; the
+  // others are strays, as they are on this machine
+  for (const row of rows) {
+    row.workspace =
+      sessions.find((session) => row.label && session.label === row.label) ?? null;
+  }
+  for (const session of sessions) {
+    if (rows.some((row) => row.workspace === session)) continue;
+    rows.push({
+      key: `${machine.label}:${session.workspace_id}`,
+      name: session.label,
+      machine: machine.label,
+      remote: { target: machine.target, isReachable: true },
+      folder: '-',
+      label: session.label,
+      path: '',
+      apps: 0,
+      tags: [],
+      groups: [],
+      branch: '',
+      org: '',
+      changes: '',
+      project: null,
+      workspace: session,
+    });
+  }
+  return rows;
 }
 
 /**
@@ -931,6 +889,29 @@ const PANE_COLUMNS: Record<Exclude<Screen, 'projects'>, [string, number][]> = {
   ],
 };
 
+/** Under this many columns the dashboard lays itself out for a phone */
+const NARROW_BELOW = 72;
+
+// What a narrow terminal leaves out until told otherwise: all but the name,
+// the status and the one column that says what needs attention
+const NARROW_HIDDEN: Record<string, string[]> = {
+  projects: [
+    'MACHINE',
+    'FOLDER',
+    'ORG',
+    'BRANCH',
+    'TABS',
+    'PANES',
+    'AGENTS',
+    'APPS',
+    'GROUPS',
+    'TAGS',
+  ],
+  tabs: ['PANES', 'ROUTINES'],
+  panes: ['ROUTINE'],
+  flat: ['TAB', 'ROUTINE'],
+};
+
 /**
  * The order a screen is sorted in: by one column, upwards or downwards
  */
@@ -1058,7 +1039,7 @@ function paneLine(
 
 function printPlain(root: string, rows: Row[], herdr: HerdrState) {
   console.log(
-    `herdr: ${herdr.isRunning ? 'running' : 'not running'}  root: ${root}`
+    `${currentMux()}: ${herdr.isRunning ? 'running' : 'not running'}  root: ${root}`
   );
   console.log(
     line(
@@ -1276,6 +1257,8 @@ interface Settings {
   startView?: string;
   /** Titles of the columns left out, for each screen */
   hidden?: Record<string, string[]>;
+  /** The same, for a terminal narrower than a table: a phone */
+  hiddenNarrow?: Record<string, string[]>;
   /** The column each screen is sorted by */
   sort?: Record<string, SortOrder>;
   /** How the pane view opens: by tab, or every pane at once */
@@ -1446,9 +1429,9 @@ interface Action {
 }
 
 /**
- * The herdr workspace this dashboard runs in. It is never stopped from here.
+ * The workspace this dashboard runs in. It is never stopped from here.
  */
-const OWN_WORKSPACE = Deno.env.get('HERDR_WORKSPACE_ID');
+const ownWorkspace = () => ownWorkspaceId();
 
 /**
  * Fill the whole terminal with the dashboard's background colour, so the
@@ -1471,8 +1454,8 @@ function isOwn(row: Row): boolean {
   // Workspace ids are per machine: another machine's `w1` is not this one
   return (
     row.machine === 'local' &&
-    !!OWN_WORKSPACE &&
-    row.workspace?.workspace_id === OWN_WORKSPACE
+    !!ownWorkspace() &&
+    row.workspace?.workspace_id === ownWorkspace()
   );
 }
 
@@ -1598,11 +1581,27 @@ function Dashboard({
   // Lists every pane of every tab at once, in place of the two levels
   const [isFlat, setIsFlat] = useState(false);
   // Columns left out of the projects table, and the settings list's cursor
-  const [hidden, setHidden] = useState<Record<string, string[]>>(() => {
+  const [wideHidden, setWideHidden] = useState<Record<string, string[]>>(() => {
     const saved = readSettings().hidden;
     // An earlier version saved one list, for the projects table
     return Array.isArray(saved) ? { projects: saved } : (saved ?? {});
   });
+  // A narrow terminal (a phone) has its own choice of columns, kept apart
+  // from the wide one's, and starts with the few that fit
+  const [narrowHidden, setNarrowHidden] = useState<Record<string, string[]>>(
+    () => readSettings().hiddenNarrow ?? NARROW_HIDDEN
+  );
+  const isNarrow = size.columns < NARROW_BELOW;
+  const hidden = isNarrow ? narrowHidden : wideHidden;
+  const setHidden = (next: Record<string, string[]>) => {
+    if (isNarrow) {
+      setNarrowHidden(next);
+      saveSettings({ hiddenNarrow: next });
+    } else {
+      setWideHidden(next);
+      saveSettings({ hidden: next });
+    }
+  };
   const [settingIndex, setSettingIndex] = useState(0);
   const [helpTop, setHelpTop] = useState(0);
   // The project whose tags and groups are shown in full
@@ -1707,7 +1706,6 @@ function Dashboard({
                 : [...hiddenHere, title],
             };
             setHidden(next);
-            saveSettings({ hidden: next });
           },
         }));
 
@@ -1885,10 +1883,15 @@ function Dashboard({
   const targets = markedRows.length > 0 ? markedRows : current ? [current] : [];
   const actions = actionsFor(targets, allRows);
 
-  const herdrDo = (args: string[]) =>
-    isDryRun
-      ? Promise.resolve({ isOk: true, output: '', stdout: '' })
-      : capture('herdr', args);
+  const closeHere = async (workspaceId: string, machine: string | null = null) => {
+    if (isDryRun) return { isOk: true, output: '' };
+    try {
+      await backend().closeWorkspace(workspaceId, machine);
+      return { isOk: true, output: '' };
+    } catch (error: any) {
+      return { isOk: false, output: String(error?.message ?? error) };
+    }
+  };
 
   const startRow = async (
     row: Row,
@@ -1897,7 +1900,8 @@ function Dashboard({
     if (isDryRun) return null;
     const all = row.project?.routines ?? [];
     const args = [
-      'herdr',
+      // Named, because the other machine cannot tell from an SSH command
+      currentMux(),
       'init',
       row.label!,
       '--all',
@@ -1956,13 +1960,10 @@ function Dashboard({
           // The dashboard's own workspace always stays
           if (!row.workspace || isOwn(row)) continue;
           setBusy(`closing ${row.name}...`);
-          const close =
-            row.remote && !isDryRun
-              ? await onMachine(
-                  row.remote.target,
-                  `herdr workspace close ${quoted(row.workspace.workspace_id)}`
-                )
-              : await herdrDo(['workspace', 'close', row.workspace.workspace_id]);
+          const close = await closeHere(
+            row.workspace.workspace_id,
+            row.remote ? row.machine : null
+          );
           if (!close.isOk) {
             failures.push(`${row.name}: ${lastLine(close.output)}`);
           }
@@ -2065,7 +2066,7 @@ function Dashboard({
           ? `run routine ${routine}`
           : `run -p ${path} routine ${routine}`;
       if (!isDryRun) {
-        await herdrOn(paneMachine(), ['pane', 'run', pane.paneId, command]);
+        await typeInPane(paneMachine(), pane.paneId, command);
       }
     }
 
@@ -2089,7 +2090,7 @@ function Dashboard({
         ? `run routine ${routine}`
         : `run -p ${path} routine ${routine}`;
     if (!isDryRun) {
-      await herdrOn(paneMachine(), ['pane', 'run', pane.paneId, command]);
+      await typeInPane(paneMachine(), pane.paneId, command);
     }
     setMessage(`${isDryRun ? 'dry run: ' : ''}started ${pane.name}: ${routine}`);
     await refreshPanes();
@@ -2122,7 +2123,7 @@ function Dashboard({
         kind === 'open'
           ? targets.some((row) => row.workspace)
             ? `${names(targets)} already open: p shows its panes`
-            : `${names(targets)} defines no herdr workspace`
+            : `${names(targets)} defines no workspace`
           : targets.every(isOwn)
             ? 'this dashboard runs in that workspace, so it stays'
             : `${label} does not apply to ${names(targets)}`
@@ -2654,7 +2655,7 @@ function Dashboard({
   const info: [string, string][] = [
     ['Root', root],
     [
-      'Herdr',
+      currentMux() === 'rex' ? 'Rex' : 'Herdr',
       herdr.isRunning
         ? `running, ${herdr.workspaces.length} workspace${
             herdr.workspaces.length === 1 ? '' : 's'
@@ -2673,7 +2674,8 @@ function Dashboard({
   const screen: Segment[][] = [[]];
 
   // Header
-  const infoWidth = Math.min(54, Math.max(width - 44, 20));
+  // A narrow terminal gives the whole line to the facts: the keys are a `?` away
+  const infoWidth = isNarrow ? width - 1 : Math.min(54, Math.max(width - 44, 20));
   for (let index = 0; index < 4; index++) {
     const [name, value] = info[index];
     const segments: Segment[] = [
@@ -2681,7 +2683,7 @@ function Dashboard({
       {
         text: fit(value, infoWidth - 13),
         color:
-          name === 'Herdr' && !herdr.isRunning
+          index === 1 && !herdr.isRunning
             ? theme.danger
             : name === 'View' && activeView
               ? theme.marked
@@ -2691,10 +2693,9 @@ function Dashboard({
     ];
     // Four lines of hints, in as many columns as the width leaves room for;
     // the rest are a `?` away
-    const hintColumns = Math.max(
-      Math.floor((width - infoWidth - 1) / HINT_WIDTH),
-      1
-    );
+    const hintColumns = isNarrow
+      ? 0
+      : Math.max(Math.floor((width - infoWidth - 1) / HINT_WIDTH), 1);
     // The pane view has keys of its own: the header shows those instead
     const hints: [string, string][] = viewing
       ? [
@@ -3305,6 +3306,7 @@ export default async function projects(program: any) {
               JSON.stringify(
                 {
                   root,
+                  mux: currentMux(),
                   herdr: { isRunning: herdr.isRunning },
                   view: view ? name : 'all',
                   views: saved.views ?? {},

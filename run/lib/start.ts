@@ -15,8 +15,8 @@
 
 import chalk from 'npm:chalk@5.3.0';
 import { getSrc } from '../utils/divers.ts';
+import { backend, currentMux } from './mux.ts';
 import {
-  capture,
   discoverProjects,
   readHerdrState,
   readPanes,
@@ -97,7 +97,7 @@ async function currentProject(): Promise<Project> {
     throw new Error(`no project here: no meta.json with "type": "project" above ${Deno.cwd()}`);
   }
   if (!project.label) {
-    throw new Error(`${project.name} defines no herdr workspace`);
+    throw new Error(`${project.name} defines no workspace`);
   }
   return project;
 }
@@ -146,7 +146,7 @@ async function start(profile: string | null, isDryRun: boolean): Promise<void> {
   // Open the workspace, or add the tabs it lacks; existing tabs are untouched
   if (!isDryRun) {
     const init = await runSelf(
-      ['herdr', 'init', project.label!, '--all', '--no-focus'],
+      [currentMux(), 'init', project.label!, '--all', '--no-focus'],
       project.path
     );
     if (!init.isOk) {
@@ -170,9 +170,10 @@ async function start(profile: string | null, isDryRun: boolean): Promise<void> {
         ? `run routine ${routine.routine}`
         : `run -p ${routine.path} routine ${routine.routine}`;
     if (!isDryRun) {
-      const typed = await capture('herdr', ['pane', 'run', pane.paneId, command]);
-      if (!typed.isOk) {
-        console.log(chalk.red(`  ✗ ${where(routine)}: ${typed.output}`));
+      try {
+        await backend().type(pane.paneId, command);
+      } catch (error: any) {
+        console.log(chalk.red(`  ✗ ${where(routine)}: ${error?.message ?? error}`));
         continue;
       }
     }

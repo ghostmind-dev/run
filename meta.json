@@ -5,13 +5,13 @@
   "routines": {
     "check": "deno check run/bin/cmd.ts",
     "test": "deno test  --allow-all run/test/units.ts",
-    "herdr_init": "run herdr init run",
-    "herdr_attach": "run herdr attach run",
-    "herdr_terminate": "run herdr terminate run",
+    "workspace_init": "run workspace init run",
+    "workspace_attach": "run workspace attach run",
+    "workspace_terminate": "run workspace terminate run",
     "install": "deno install -A -f -g -n run run/bin/cmd.ts",
     "echo": "echo ${SRC}"
   },
-  "herdr": {
+  "rex": {
     "workspaces": [
       {
         "label": "run",

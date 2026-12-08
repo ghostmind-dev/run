@@ -32,6 +32,7 @@ expand(config({ override: true }));
 ////////////////////////////////////////////////////////////////////////////////
 
 export * from './lib/herdr.ts';
+export * from './lib/mux.ts';
 export * from './lib/projects.tsx';
 export * from './lib/routine.ts';
 
