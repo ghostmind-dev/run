@@ -416,6 +416,10 @@ run routine [name...]               run routines of the current folder
 ```
 
 ```
+run dev up|down|status|logs         a project's dev routines in the background, in a workspace of their
+                                    own (<project>-dev): start, stop, report, read the output
+run sync [project] [--done]         fetch every project and fast-forward the clean, closed ones that are
+                                    behind; --done lists what is not on the remote and changes nothing
 run upgrade [--check]               install the latest release the way run was installed (JSR or npm), then
                                     update the Claude plugin; --check only compares versions
 ```

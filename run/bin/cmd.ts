@@ -60,11 +60,13 @@ program.version(
 // COMMAND
 ////////////////////////////////////////////////////////////////////////////////
 
+import commandDev from '../lib/dev.ts';
 import commandHerdr from '../lib/herdr.ts';
 import commandPlugins from '../lib/plugins.tsx';
 import commandProjects from '../lib/projects.tsx';
 import commandRoutine from '../lib/routine.ts';
 import commandStart from '../lib/start.ts';
+import commandSync from '../lib/sync.ts';
 import commandUpgrade from '../lib/upgrade.ts';
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -132,11 +134,13 @@ function deprecationWarning(what: string) {
 // COMMANDS
 ////////////////////////////////////////////////////////////////////////////////
 
+await commandDev(program);
 await commandHerdr(program);
 await commandPlugins(program);
 await commandProjects(program);
 await commandRoutine(program);
 await commandStart(program);
+await commandSync(program);
 await commandUpgrade(program);
 
 ////////////////////////////////////////////////////////////////////////////////
