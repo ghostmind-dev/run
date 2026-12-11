@@ -147,7 +147,7 @@ Do not read the screen or walk the folders: ask `run` for JSON.
 
 | Command | Answers |
 |---|---|
-| `run projects --json` | Every project: `name`, `machine`, `status`, `label` (its workspace label), `path`, `folder`, `org` and `repo` (where it is pushed, `null` when nowhere), `branch`, `changes`, `tags`, `groups`, `apps`, the `routines` its panes name, the `tabs` of its workspace with the routines each could run, and its open `workspace` (id, size, agents) or `null`. Also the `root`, the multiplexer read (`mux`: `herdr` or `rex`), whether it runs (`herdr.isRunning`, whichever it is), and the saved `views` |
+| `run projects --json` | Every project: `name`, `machine`, `status`, `label` (its workspace label), `path`, `folder`, `org` and `repo` (where it is pushed, `null` when nowhere), `branch`, `changes`, `tags`, `groups`, `apps`, the `routines` its panes name, the `tabs` of its workspace with the routines each could run, and its open `workspace` (id, size, agents) or `null`. Also the `root`, the machine that answered (`host`), the project whose workspace the command runs in (`here`, `null` outside one), the other `machines` with whether each answers, the multiplexer read (`mux`: `herdr` or `rex`), whether it runs (`herdr.isRunning`, whichever it is), and the saved `views` |
 | `run projects --json --view <name>` | The same, for the projects of one view |
 | `run projects --json --panes` | Adds `panes` to each open project: every pane's `paneId`, `tab`, `name`, `cwd`, `routine`, whether it is idle or holds an agent, and what is `running` |
 
@@ -160,6 +160,52 @@ Typical questions and where the answer is:
 
 `status` is one of `open`, `focused`, `here`, `closed`, `no herdr`, `stray`.
 The output reflects the moment it is asked; nothing is cached.
+
+## Acting from a session
+
+A Claude session in a pane can answer "where am I" and open things without asking the person. `run` says what
+exists and builds workspaces; the multiplexer's own skill (`rex` or `herdr`) drives a pane that is already there.
+
+**Where am I.** One call, `run projects --json`:
+
+| Question | Where the answer is |
+|---|---|
+| Which machine am I on? | `host` (this machine's name). Rows with `machine: "local"` are on it; any other value is a saved machine's label, listed in `machines` |
+| Which project is this session in? | `here`: the project whose workspace this terminal is in. Its row has `status: "here"` and its `path`. `null` means the terminal is in no project's workspace |
+| Which multiplexer? | `mux`. Do not guess from the environment: `run` already did |
+| What is open? | The rows whose `workspace` is not `null`, on every machine. `--panes` adds what each pane runs |
+
+The hub is the `run` project: the workspace the person opens everything from. A session there acts on the other
+projects; a session in another project acts on its own.
+
+**Open a project's workspace**, on this machine, without leaving the current one:
+
+```bash
+run -p <path> workspace init <label> --all --no-focus   # path and label from run projects --json
+```
+
+It builds the tabs that are missing and starts nothing. Then, only when the person asked for processes to run:
+
+| Wanted | Command |
+|---|---|
+| One way of working | `run -p <path> project start <profile>` |
+| Every routine | `run -p <path> project start` |
+| One pane | `run -p <path> workspace init <label> --all --no-focus --start --only <tab/pane>` on a workspace not yet open; on an open one, type `run routine <name>` into that pane with the multiplexer's skill, after checking in `--panes` that it is idle |
+| See what would start | add `--dry-run` to `project start` |
+
+**Show it to the person**: `run workspace attach <label>` moves the screen to that workspace. Do it only when they
+asked to go there; building never needs it.
+
+**Close one**: `run workspace terminate <label>`. It kills what runs in its panes: ask first, and never the `here` one.
+
+**On another machine** (`machine` is not `local`): the same commands run there over SSH, in the project's folder,
+naming the multiplexer because an SSH command is in no terminal: `ssh <host> 'run -p <path> rex init <label> --all
+--no-focus'` (or `herdr`). An SSH command has a bare PATH: when `run` or `rex` is not found, prefix the PATH the
+way the dashboard does (`$HOME/.deno/bin`, `/opt/homebrew/bin`, and for Rex the folder of its bundled `rex`).
+Reading, typing into and closing a Rex session there go from here with `rex -S <label> …`.
+
+**Before acting on a project that is not this session's own**, look at its row: an agent already `working` there
+(`workspace.agents`) owns it. Hand the task over instead of typing into its panes.
 
 ## Other machines
 

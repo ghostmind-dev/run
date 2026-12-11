@@ -3306,6 +3306,20 @@ export default async function projects(program: any) {
               JSON.stringify(
                 {
                   root,
+                  // Where this answer was made: the machine, and the project
+                  // whose workspace the command runs in (null outside one)
+                  host: Deno.hostname(),
+                  here: projects.find((entry) => entry.status === 'here')?.name ?? null,
+                  machines: [
+                    ...new Set(
+                      listed.filter((row) => row.remote).map((row) => row.machine)
+                    ),
+                  ].map((label) => ({
+                    label,
+                    isReachable: listed.some(
+                      (row) => row.machine === label && row.remote?.isReachable
+                    ),
+                  })),
                   mux: currentMux(),
                   herdr: { isRunning: herdr.isRunning },
                   view: view ? name : 'all',
