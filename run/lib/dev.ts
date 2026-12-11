@@ -1,10 +1,12 @@
 /**
  * @fileoverview A project's dev routines, running in the background
  *
- * `run dev up <project>` starts the dev routine of each app of a project in a
- * workspace of its own, `<project>-dev`, one tab per app, without showing it:
- * the project's own workspace does not need to be open. `run dev status`,
- * `run dev logs` and `run dev down` report, read and stop them.
+ * `run dev up <project>` starts the dev routine of each app of a project in
+ * the project's workspace, without showing it. A workspace that is not open
+ * is created with one tab per app; one that is open gets the tabs it lacks,
+ * and a pane it already has for a routine is the one used, so a watcher never
+ * runs twice. `run dev status`, `run dev logs` and `run dev down` report, read
+ * and stop them.
  *
  * Which routines: the panes of the project's meta.json files that name a
  * routine called `dev_keep` or `dev`. Nothing new is configured.
@@ -15,6 +17,8 @@
 import chalk from 'npm:chalk@5.3.0';
 import { backend, readMuxPanes, readMuxState, type MuxPane } from './mux.ts';
 import {
+  DEV_ROUTINE,
+  devPaneOf,
   discoverProjects,
   type PaneRoutine,
   type Project,
@@ -24,9 +28,6 @@ import {
 // PLAN
 ////////////////////////////////////////////////////////////////////////////////
 
-/** The routines that are a long-running dev watcher, by their name */
-const DEV_ROUTINE = /^dev(_keep)?$/;
-
 /** What the end of a watcher's output looks like when it is in trouble */
 const TROUBLE = /\b(error|failed|fatal|exited with|panic|crashloopbackoff)\b/i;
 
@@ -34,8 +35,11 @@ const TROUBLE = /\b(error|failed|fatal|exited with|panic|crashloopbackoff)\b/i;
  * One app of a project whose dev routine runs in the background
  */
 export interface DevApp {
-  /** Its tab in the `<project>-dev` workspace, and its name for `--only` */
+  /** Its name for `--only` and `logs`: its tab, or its pane when two share a tab */
   name: string;
+  /** The tab and the pane its routine is defined for */
+  tab: string;
+  pane: string;
   /** Folder of the meta.json that defines the routine */
   path: string;
   routine: string;
@@ -43,9 +47,10 @@ export interface DevApp {
 }
 
 /**
- * The workspace that holds a project's background dev routines
+ * The workspace `run dev` 0.21.0 used, before it used the project's own:
+ * `run dev up` renames one that is still open
  */
-export function devLabel(project: string): string {
+export function legacyLabel(project: string): string {
   return `${project}-dev`;
 }
 
@@ -85,6 +90,8 @@ export function devApps(
     )
     .map((entry) => ({
       name: isShared(entry.tab) ? entry.pane : entry.tab,
+      tab: entry.tab,
+      pane: entry.pane,
       path: entry.path,
       routine: entry.routine,
       profiles: entry.profiles,
@@ -120,17 +127,35 @@ async function findProject(root: string, name: string): Promise<Project> {
   return project;
 }
 
+/** The label of a project's workspace: its meta.json's, else its name */
+const labelOf = (project: Project) => project.label ?? project.name;
+
 /**
- * The open `<project>-dev` workspace and its panes; null when it is not open
+ * The open workspace that holds a project's dev routines; null when none is
+ *
+ * A `<project>-dev` workspace left by run 0.21.0 is the one read while it
+ * exists: its watchers are the ones running.
  */
-async function openDev(
-  project: string
-): Promise<{ id: string; panes: MuxPane[] } | null> {
+async function openDev(project: Project): Promise<{
+  id: string;
+  label: string;
+  isLegacy: boolean;
+  /** Whether the project's own workspace is open beside a legacy one */
+  hasBoth: boolean;
+  panes: MuxPane[];
+} | null> {
   const { workspaces } = await readMuxState();
-  const workspace = workspaces.find((entry) => entry.label === devLabel(project));
+  const own = workspaces.find((entry) => entry.label === labelOf(project));
+  const legacy = workspaces.find(
+    (entry) => entry.label === legacyLabel(project.name)
+  );
+  const workspace = legacy ?? own;
   if (!workspace) return null;
   return {
     id: workspace.workspace_id,
+    label: workspace.label,
+    isLegacy: workspace === legacy,
+    hasBoth: !!legacy && !!own,
     panes: await readMuxPanes(workspace.workspace_id),
   };
 }
@@ -163,10 +188,10 @@ export interface DevStatus {
  * @returns One entry per app that has a dev routine
  */
 export async function readDev(project: Project): Promise<DevStatus[]> {
-  const open = await openDev(project.name);
+  const open = await openDev(project);
   return await Promise.all(
     devApps(project.routines).map(async (app) => {
-      const pane = open?.panes.find((entry) => entry.tab === app.name);
+      const pane = open ? devPaneOf(app, open.panes) : null;
       let trouble: string | null = null;
       if (pane) {
         try {
@@ -189,11 +214,10 @@ export async function readDev(project: Project): Promise<DevStatus[]> {
 // COMMANDS
 ////////////////////////////////////////////////////////////////////////////////
 
-async function up(
-  name: string,
-  options: { root?: string; profile?: string; only?: string; dryRun?: boolean }
+async function upOne(
+  project: Project,
+  options: { profile?: string; only?: string; dryRun?: boolean }
 ): Promise<void> {
-  const project = await findProject(rootOf(options), name);
   const apps = devApps(project.routines, {
     profile: options.profile,
     only: list(options.only),
@@ -207,19 +231,44 @@ async function up(
 
   const mux = backend();
   if (!options.dryRun) await mux.ensureServer();
-  const open = await openDev(project.name);
-  let workspaceId = open?.id ?? null;
-  let autoTab: string | null = null;
-  let created = 0;
+  let open = await openDev(project);
+  const label = labelOf(project);
 
   console.log(
     chalk.green(`${options.dryRun ? 'dry run: ' : ''}${project.name}, background dev`) +
-      chalk.gray(` · workspace ${devLabel(project.name)}`)
+      chalk.gray(` · workspace ${label}`)
   );
 
+  // A workspace of run 0.21.0 takes the project's name, watchers untouched
+  if (open?.isLegacy) {
+    if (open.hasBoth) {
+      console.log(
+        chalk.yellow(
+          `  ! both ${label} and ${open.label} are open: the watchers of ${open.label} are used; close one of the two`
+        )
+      );
+    } else {
+      if (!options.dryRun) {
+        await mux.renameWorkspace(open.id, label);
+        for (const app of devApps(project.routines)) {
+          const pane = devPaneOf(app, open.panes);
+          if (pane && pane.name !== app.pane) {
+            await mux.renamePane(pane.paneId, app.pane);
+          }
+        }
+        open = await openDev(project);
+      }
+      console.log(chalk.gray(`  ↻ ${legacyLabel(project.name)} is now ${label}`));
+    }
+  }
+
+  let workspaceId = open?.id ?? null;
+  let panes = open?.panes ?? [];
+  let autoTab: string | null = null;
+  let created = 0;
+
   for (const app of apps) {
-    const command = `run routine ${app.routine}`;
-    const pane = open?.panes.find((entry) => entry.tab === app.name);
+    const pane = devPaneOf(app, panes);
 
     if (pane && !pane.isIdle) {
       console.log(chalk.gray(`  = ${app.name}: already running`));
@@ -230,18 +279,20 @@ async function up(
         let paneId = pane?.paneId;
         if (!paneId) {
           if (!workspaceId) {
-            const workspace = await mux.createWorkspace(
-              devLabel(project.name),
-              project.path,
-              {}
-            );
+            const workspace = await mux.createWorkspace(label, project.path, {});
             workspaceId = workspace.id;
             autoTab = workspace.autoTab;
           }
-          paneId = (await mux.createTab(workspaceId, app.name, app.path, {})).pane;
+          // Beside the panes its tab already has, or in a tab of its own
+          const neighbour = panes.find((entry) => entry.tab === app.tab);
+          paneId = neighbour
+            ? await mux.split(neighbour.paneId, 'right', app.path, undefined, {})
+            : (await mux.createTab(workspaceId, app.tab, app.path, {})).pane;
+          await mux.renamePane(paneId, app.pane);
           created++;
+          panes = await readMuxPanes(workspaceId);
         }
-        await mux.type(paneId, command);
+        await mux.type(paneId, `run routine ${app.routine}`);
       } catch (error: any) {
         console.log(chalk.red(`  ✗ ${app.name}: ${error?.message ?? error}`));
         continue;
@@ -256,53 +307,92 @@ async function up(
   }
 }
 
+async function up(
+  name: string | undefined,
+  options: {
+    root?: string;
+    profile?: string;
+    only?: string;
+    dryRun?: boolean;
+    all?: boolean;
+  }
+): Promise<void> {
+  if (!name && !options.all) throw new Error('name a project, or pass --all');
+  if (name) return await upOne(await findProject(rootOf(options), name), options);
+
+  // One after the other: each reads the workspaces the one before left
+  const projects = (await discoverProjects(rootOf(options))).filter(
+    (project) => devApps(project.routines, { profile: options.profile }).length > 0
+  );
+  for (const project of projects) await upOne(project, options);
+}
+
 async function down(
   name: string,
   options: { root?: string; only?: string; dryRun?: boolean }
 ): Promise<void> {
   const project = await findProject(rootOf(options), name);
-  const open = await openDev(project.name);
-  if (!open) {
+  const open = await openDev(project);
+  const all = devApps(project.routines);
+  const held = all.flatMap((app) => {
+    const pane = open ? devPaneOf(app, open.panes) : null;
+    return pane ? [{ app, pane }] : [];
+  });
+  if (!open || held.length === 0) {
     console.log(chalk.gray(`${project.name}: no background dev running`));
     return;
   }
 
   const only = list(options.only);
-  const panes = open.panes.filter(
-    (pane) => only.length === 0 || only.includes(pane.tab)
+  const wanted = held.filter(
+    ({ app }) =>
+      only.length === 0 ||
+      only.includes(app.name) ||
+      only.includes(app.tab) ||
+      only.includes(app.pane)
   );
-  if (panes.length === 0) {
+  if (wanted.length === 0) {
     throw new Error(
-      `${project.name}: nothing named ${only.join(', ')} (running: ${open.panes.map((pane) => pane.tab).join(', ')})`
+      `${project.name}: nothing named ${only.join(', ')} (running: ${held.map(({ app }) => app.name).join(', ')})`
     );
   }
-  const isAll = panes.length === open.panes.length;
   const mux = backend();
 
-  for (const pane of panes) {
+  for (const { app, pane } of wanted) {
     if (!options.dryRun && !pane.isIdle) await mux.interrupt(pane.paneId);
-    console.log(`  ${chalk.yellow('■')} ${pane.tab}`);
+    console.log(`  ${chalk.yellow('■')} ${app.name}`);
   }
   if (options.dryRun) return;
 
   // Give each watcher time to stop on its own before its pane goes away
   for (let attempt = 0; attempt < 20; attempt++) {
     const now = await readMuxPanes(open.id);
-    if (panes.every((pane) => now.find((entry) => entry.paneId === pane.paneId)?.isIdle ?? true)) {
+    if (
+      wanted.every(
+        ({ pane }) => now.find((entry) => entry.paneId === pane.paneId)?.isIdle ?? true
+      )
+    ) {
       break;
     }
     await sleep(500);
   }
 
-  if (isAll) {
+  // A workspace that holds nothing but dev panes is `run dev`'s own: it goes
+  // away with them. One that holds anything else (a Claude tab, a shell)
+  // stays, its dev panes idle
+  const isDevOnly = open.panes.every((pane) =>
+    held.some((entry) => entry.pane.paneId === pane.paneId)
+  );
+  if (isDevOnly && wanted.length === held.length) {
     await mux.closeWorkspace(open.id);
-  } else {
+  } else if (isDevOnly) {
     // Leaving its shell closes the pane, and its tab with it
-    for (const pane of panes) await mux.type(pane.paneId, 'exit');
+    for (const { pane } of wanted) await mux.type(pane.paneId, 'exit');
   }
   console.log(
     chalk.gray(
-      'the watchers are stopped; the pods stay in the cluster (--cleanup=false)'
+      (isDevOnly ? '' : `workspace ${open.label} stays open, its dev panes idle; `) +
+        'the watchers are stopped; the pods stay in the cluster (--cleanup=false)'
     )
   );
 }
@@ -373,12 +463,15 @@ async function logs(
   options: { root?: string; follow?: boolean; lines?: string }
 ): Promise<void> {
   const project = await findProject(rootOf(options), name);
-  const open = await openDev(project.name);
-  const pane = open?.panes.find((entry) => entry.tab === app);
+  const open = await openDev(project);
+  const apps = devApps(project.routines);
+  const wanted = apps.find(
+    (entry) => entry.name === app || entry.tab === app || entry.pane === app
+  );
+  const pane = open && wanted ? devPaneOf(wanted, open.panes) : null;
   if (!pane) {
     throw new Error(
-      `${project.name}: no background dev for '${app}'` +
-        (open ? ` (running: ${open.panes.map((entry) => entry.tab).join(', ')})` : '')
+      `${project.name}: no background dev for '${app}' (its apps: ${apps.map((entry) => entry.name).join(', ')})`
     );
   }
 
@@ -430,7 +523,8 @@ export default function commandDev(program: any): void {
     .description(
       'start the dev routine of each app of a project in the background; what already runs is left as it is'
     )
-    .argument('<project>', 'the project')
+    .argument('[project]', 'the project')
+    .option('--all', 'every project that has dev routines')
     .option('--profile <name>', 'only the apps of this profile')
     .option('--only <apps>', 'only these apps, separated by commas')
     .option('--dry-run', 'show what would start without starting it')

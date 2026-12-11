@@ -1,6 +1,6 @@
 import { assertEquals } from 'jsr:@std/assert';
 import { join } from 'node:path';
-import { discoverProjects } from '../lib/projects.tsx';
+import { devPaneOf, discoverProjects } from '../lib/projects.tsx';
 import { planStart, profilesOf } from '../lib/start.ts';
 import { devApps, troubleIn } from '../lib/dev.ts';
 import { parseStatus, pendingOf, planSync } from '../lib/sync.ts';
@@ -235,4 +235,19 @@ Deno.test('dev apps are the panes naming dev or dev_keep, database first', () =>
   assertEquals(devApps(routines, { only: ['ui-server'] }).map((app) => app.name), ['ui']);
   assertEquals(troubleIn('Watching for changes...\nbuild failed: exit 1\nwaiting'), 'build failed: exit 1');
   assertEquals(troubleIn('Deployments stabilized\nWatching for changes...'), null);
+});
+
+Deno.test('a dev routine is found in its named pane, or alone in its tab', () => {
+  const routine = { tab: 'db', pane: 'db-server' };
+  const built = [
+    { tab: 'db', name: 'db-server' },
+    { tab: 'db', name: 'db-console' },
+    { tab: 'ui', name: 'ui-server' },
+  ];
+  assertEquals(devPaneOf(routine, built), built[0]);
+  // A workspace of run 0.21.0: one unnamed pane per tab
+  const legacy = [{ tab: 'db', name: '' }, { tab: 'ui', name: '' }];
+  assertEquals(devPaneOf(routine, legacy), legacy[0]);
+  assertEquals(devPaneOf(routine, [{ tab: 'db', name: 'a' }, { tab: 'db', name: 'b' }]), null);
+  assertEquals(devPaneOf(routine, []), null);
 });
