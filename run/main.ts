@@ -31,10 +31,12 @@ expand(config({ override: true }));
 // STARTING PROGRAM
 ////////////////////////////////////////////////////////////////////////////////
 
+export * from './lib/dev.ts';
 export * from './lib/herdr.ts';
 export * from './lib/mux.ts';
 export * from './lib/projects.tsx';
 export * from './lib/routine.ts';
+export * from './lib/sync.ts';
 
 ////////////////////////////////////////////////////////////////////////////////
 // EXPORT UTILS

@@ -15,6 +15,8 @@ commands and everything it knows comes from each folder's `meta.json`.
 | `run project start [profile]` | Starts the routines of the current folder's project: one profile, or all. What already runs is left alone |
 | `run project status` | What each routine pane of the current folder's project is running |
 | `run workspace …` | Builds and closes workspaces from the command line, in herdr or Rex, whichever the terminal runs in. `run herdr …` and `run rex …` name one (see *herdr or Rex*) |
+| `run dev up\|down\|status\|logs` | A project's dev routines in the background, in a workspace of their own (`<project>-dev`), with no tab to look at. See *Background dev* |
+| `run sync [project]` | Start of work: fetches every project and fast-forwards the ones that are clean, closed and only behind. Everything else is left and reported. `--dry-run` fetches and says what it would pull. `--done` is the end of work: changes nothing, lists what is not on the remote, exits 1 when there is any. `--json` for scripts |
 | `run upgrade` | Installs the latest release the way `run` was installed (JSR or npm), then updates this plugin. `--check` only compares. A `run` from a checkout says to `git pull` instead |
 | `run kit` | The control panel for what Claude loads: plugins, skills, agents, MCP servers. Search, inspect, turn on or off everywhere or in one project |
 
@@ -400,3 +402,35 @@ Rex shows no project colours: `color` is kept in the block and ignored there. In
 - **Another machine shows as `offline`**: `ssh <target> run --version` must work without a password and print a version; the PATH of a command sent over SSH is not the PATH of a terminal there.
 - **A view lists nothing**: its rules are combined with *and*; a project must pass all of them. Check the spelling against `run projects --list`, and that the tag or group is in the project's own `meta.json`, not an app's.
 - **`-c/--cible` and `-e/--env`** load legacy `.env` files and are on their way out; apps with a `.env.schema` never use them.
+
+## Syncing projects with their remotes
+
+Machines share work through git only, so a folder is brought up to date when work starts and is clean when it stops. Both commands compare each project's folder with its remote; neither knows which machine it runs on.
+
+- **`run sync`** fetches every project `run projects` lists (or the one named), then fast-forwards the current branch of each one that is clean and only behind. It prints one line per project that changed or needs a person, then a summary.
+- **What it never touches**, and reports instead:
+  - a folder with uncommitted files;
+  - a branch that has diverged (commits on both sides);
+  - a branch with no upstream;
+  - a project whose workspace is open, because a `skaffold dev` there may be watching the files. Close the workspace or pull it yourself.
+- **`run sync --dry-run`** fetches and says what it would pull.
+- **`run sync --done`** changes nothing and does not fetch. It lists each project with uncommitted files, commits not pushed or a branch with no upstream, and exits 1 when there is any. `run` writes no commit: the session of each project does.
+- **`--json`** prints `{ root, done, projects: [{ name, path, branch, result, detail }] }`, where `result` is `updated`, `ok`, `skipped`, `failed`, `pending` (with `--done`) or `no git`.
+- The dashboard's CHANGES column shows `↓n` for commits not pulled as of the last fetch; `run sync` is what fetches.
+
+## Background dev
+
+`run dev` runs a project's dev watchers (`skaffold dev`) without a visible tab per app. They live in a workspace of their own, `<project>-dev`, one tab per app, which the multiplexer keeps running with no window attached. The project's own workspace does not need to be open. Run it on the machine where the dev cluster is (`ssh <host> run dev up <project>` from another one).
+
+| Command | What it does |
+|---|---|
+| `run dev up <project>` | Starts each app's dev routine. An app already running is left alone; one whose watcher stopped is started again. `--profile <name>` and `--only <app,...>` narrow it; `--dry-run` shows the list |
+| `run dev status [project]` | Per app: `running`, `error` (running, and the last 30 lines of output hold an error), `stopped` or `down`. With no project: one line per project, `3/8`. `--json` |
+| `run dev logs <project> <app>` | The end of the watcher's output (`--lines <n>`, `--follow`) |
+| `run dev down <project>` | Presses Ctrl-C in each watcher, then closes the workspace. `--only` stops some. The pods stay in the cluster |
+
+- **Which routines:** the panes of the project's `meta.json` files that name a routine called `dev_keep` or `dev`. Nothing else is configured: a pane naming `extension_start`, `mobile_local_device` or `console` is never started.
+- **An app's name** is its tab's label (its pane's name when two dev panes share a tab). `run dev status <project>` lists them.
+- **Order:** apps in a folder called `db` start first. Nothing waits for the database to be ready.
+- **Not the same as the project's workspace:** a watcher started in a pane of the project's own workspace is not seen by `run dev status`, and `run dev up` would start a second one. Use one way per project.
+- The dashboard lists `<project>-dev` as a stray workspace for now.

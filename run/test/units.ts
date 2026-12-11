@@ -2,6 +2,8 @@ import { assertEquals } from 'jsr:@std/assert';
 import { join } from 'node:path';
 import { discoverProjects } from '../lib/projects.tsx';
 import { planStart, profilesOf } from '../lib/start.ts';
+import { devApps, troubleIn } from '../lib/dev.ts';
+import { parseStatus, pendingOf, planSync } from '../lib/sync.ts';
 import { currentMux, setMux, workspacesOf } from '../lib/mux.ts';
 
 async function writeMeta(folder: string, meta: Record<string, unknown>) {
@@ -180,4 +182,57 @@ Deno.test('the multiplexer is the one named, else the one the terminal runs in',
     set({});
     for (const [name, value] of saved) if (value !== undefined) Deno.env.set(name, value);
   }
+});
+
+Deno.test('sync pulls only a clean, closed project that is behind', () => {
+  const behind = parseStatus(
+    '# branch.oid abc\n# branch.head dev\n# branch.upstream origin/dev\n# branch.ab +0 -2'
+  );
+  assertEquals(behind, { branch: 'dev', hasUpstream: true, ahead: 0, behind: 2, files: 0 });
+  assertEquals(planSync(behind, false), 'pull');
+  assertEquals(planSync(behind, true), 'open');
+  assertEquals(planSync({ ...behind, files: 1 }, false), 'dirty');
+  assertEquals(planSync({ ...behind, ahead: 1 }, false), 'diverged');
+  assertEquals(planSync({ ...behind, behind: 0, files: 3 }, true), 'ok');
+  assertEquals(planSync({ ...behind, hasUpstream: false }, false), 'no-upstream');
+});
+
+Deno.test('sync --done lists what is not on the remote', () => {
+  const state = parseStatus(
+    '# branch.head topic\n1 .M N... 100644 100644 100644 a b file.ts\n? new.ts'
+  );
+  assertEquals(pendingOf(state), [
+    '2 uncommitted files',
+    'branch topic has no upstream',
+  ]);
+  assertEquals(
+    pendingOf({ branch: 'dev', hasUpstream: true, ahead: 1, behind: 4, files: 0 }),
+    ['1 commit not pushed']
+  );
+  assertEquals(
+    pendingOf({ branch: 'dev', hasUpstream: true, ahead: 0, behind: 4, files: 0 }),
+    []
+  );
+});
+
+Deno.test('dev apps are the panes naming dev or dev_keep, database first', () => {
+  const pane = (tab: string, name: string, routine: string, profiles: string[] = []) => ({
+    tab,
+    pane: name,
+    routine,
+    profiles,
+    path: `/p/${tab}`,
+  });
+  const routines = [
+    pane('chrome', 'chrome-extension', 'extension_start', ['extension']),
+    pane('chrome', 'chrome-server', 'dev_keep', ['extension']),
+    pane('db', 'db-server', 'dev_keep', ['web']),
+    pane('db', 'db-console', 'console', ['web']),
+    pane('ui', 'ui-server', 'dev', ['web']),
+  ];
+  assertEquals(devApps(routines).map((app) => app.name), ['db', 'chrome', 'ui']);
+  assertEquals(devApps(routines, { profile: 'web' }).map((app) => app.name), ['db', 'ui']);
+  assertEquals(devApps(routines, { only: ['ui-server'] }).map((app) => app.name), ['ui']);
+  assertEquals(troubleIn('Watching for changes...\nbuild failed: exit 1\nwaiting'), 'build failed: exit 1');
+  assertEquals(troubleIn('Deployments stabilized\nWatching for changes...'), null);
 });

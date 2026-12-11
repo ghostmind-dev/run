@@ -202,6 +202,10 @@ export interface Backend {
   closeTab(workspace: string, tab: string): Promise<void>;
   focusWorkspace(workspace: string): Promise<void>;
   closeWorkspace(workspace: string, machine?: string | null): Promise<void>;
+  /** The text of a pane: its screen and what scrolled off it */
+  read(pane: string): Promise<string>;
+  /** Press Ctrl-C in a pane */
+  interrupt(pane: string): Promise<void>;
 }
 
 const envArgs = (env: Record<string, string>) =>
@@ -354,6 +358,19 @@ const herdrBackend: Backend = {
     );
     if (!isOk) throw new Error(output);
   },
+
+  async read(pane) {
+    const { isOk, stdout, output } = await herdrExec([
+      'pane', 'read', pane, '--source', 'recent', '--lines', '2000', '--format', 'text',
+    ]);
+    if (!isOk) throw new Error(output);
+    return stdout;
+  },
+
+  async interrupt(pane) {
+    const { isOk, output } = await herdrExec(['pane', 'send-keys', pane, 'ctrl+c']);
+    if (!isOk) throw new Error(output);
+  },
 };
 
 // Rex finds a block from its full id alone: the id also names its session,
@@ -477,6 +494,18 @@ const rexBackend: Backend = {
 
   async closeWorkspace(workspace, machine = null) {
     await rexDo(onHost(machine, ['kill', workspace]));
+  },
+
+  async read(pane) {
+    const { isOk, stdout, output } = await exec('rex', [
+      'capture', '-s', pane, '-b', pane, '--trim',
+    ]);
+    if (!isOk) throw new Error(output);
+    return stdout;
+  },
+
+  async interrupt(pane) {
+    await rexDo(['send-key', '-s', pane, '-b', pane, 'ctrl+c']);
   },
 };
 
