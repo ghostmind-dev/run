@@ -69,6 +69,8 @@ export interface Project {
   repo: string;
   /** Uncommitted files and unpushed commits; see readChanges */
   changes: string;
+  /** Its dev routines that run, out of how many it has (`3/8`); see readDevCount */
+  dev?: string;
 }
 
 /**
@@ -150,6 +152,8 @@ interface Row {
   /** `none` for a project with no remote, empty for a stray */
   org: string;
   changes: string;
+  /** Dev routines running out of how many (`3/8`); empty when it has none */
+  dev: string;
   project: Project | null;
   workspace: HerdrWorkspaceState | null;
 }
@@ -444,6 +448,56 @@ export async function readChanges(path: string): Promise<string> {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// DEV ROUTINES
+////////////////////////////////////////////////////////////////////////////////
+
+/** The routines that are a long-running dev watcher, by their name */
+export const DEV_ROUTINE: RegExp = /^dev(_keep)?$/;
+
+/**
+ * Find the pane that holds a routine among the panes of a workspace
+ *
+ * @param routine - The tab and pane the routine is defined for
+ * @param panes - The panes of the open workspace
+ * @returns The pane with that name in that tab; else the only pane of a tab
+ *          named after the routine's tab or pane; null when there is none
+ */
+export function devPaneOf<T extends { tab: string; name: string }>(
+  routine: { tab: string; pane: string },
+  panes: T[]
+): T | null {
+  const named = panes.find(
+    (pane) => pane.tab === routine.tab && pane.name === routine.pane
+  );
+  if (named) return named;
+  const alone = panes.filter(
+    (pane) => pane.tab === routine.tab || pane.tab === routine.pane
+  );
+  return alone.length === 1 ? alone[0] : null;
+}
+
+/**
+ * Count the dev routines of a project that run in its open workspace
+ *
+ * @param project - The project
+ * @param workspaceId - Its open workspace; null when it is closed
+ * @returns `3/8`; empty when no pane of the project names a dev routine
+ */
+export async function readDevCount(
+  project: Project,
+  workspaceId: string | null
+): Promise<string> {
+  const dev = project.routines.filter((entry) => DEV_ROUTINE.test(entry.routine));
+  if (dev.length === 0) return '';
+  const panes = workspaceId ? await readMuxPanes(workspaceId) : [];
+  const running = dev.filter((entry) => {
+    const pane = devPaneOf(entry, panes);
+    return pane && !pane.isIdle;
+  }).length;
+  return `${running}/${dev.length}`;
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // HERDR
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -636,6 +690,7 @@ async function readMachineRows(machine: Machine): Promise<Row[] | null> {
       branch: entry.branch ?? '',
       org: isProject ? entry.org || 'none' : '',
       changes: entry.changes ?? '',
+      dev: entry.dev ?? '',
       project: isProject
         ? {
             name: entry.name,
@@ -691,6 +746,7 @@ async function readMachineRows(machine: Machine): Promise<Row[] | null> {
       branch: '',
       org: '',
       changes: '',
+      dev: '',
       project: null,
       workspace: session,
     });
@@ -729,6 +785,7 @@ async function readAllMachineRows(previous: Row[] = []): Promise<Row[]> {
               branch: '',
               org: '',
               changes: '',
+              dev: '',
               project: null,
               workspace: null,
             } as Row,
@@ -756,6 +813,7 @@ function buildRows(projects: Project[], herdr: HerdrState): Row[] {
     branch: project.branch,
     org: project.org || 'none',
     changes: project.changes,
+    dev: project.dev ?? '',
     project,
     workspace:
       herdr.workspaces.find(
@@ -780,6 +838,7 @@ function buildRows(projects: Project[], herdr: HerdrState): Row[] {
         branch: '',
         org: '',
         changes: '',
+        dev: '',
         project: null,
         workspace,
       });
@@ -820,6 +879,7 @@ const COLUMNS: { title: string; width: number; cell: (row: Row) => string }[] =
     { title: 'ORG', width: 17, cell: (row) => row.org || '-' },
     { title: 'BRANCH', width: 14, cell: (row) => row.branch || '-' },
     { title: 'CHANGES', width: 10, cell: (row) => row.changes || '-' },
+    { title: 'DEV', width: 6, cell: (row) => row.dev || '-' },
     { title: 'STATUS', width: 10, cell: statusOf },
     {
       title: 'TABS',
@@ -900,6 +960,7 @@ const NARROW_HIDDEN: Record<string, string[]> = {
     'FOLDER',
     'ORG',
     'BRANCH',
+    'DEV',
     'TABS',
     'PANES',
     'AGENTS',
@@ -1798,7 +1859,8 @@ function Dashboard({
     // Another machine is asked over SSH: every fifth beat, and never awaited,
     // so a slow or absent machine cannot hold the local table up
     if (ticks.current % 5 === 1) refreshRemote();
-    setHerdr(await readHerdrState());
+    const state = await readHerdrState();
+    setHerdr(state);
     // A remote pane view is refreshed on the side, like the remote rows
     if (viewingRef.current?.remote) refreshPanes();
     else await refreshPanes();
@@ -1813,6 +1875,15 @@ function Dashboard({
             ticks.current % 5 === 0
               ? await readChanges(project.path)
               : project.changes,
+          // A few multiplexer calls per pane: with the changes
+          dev:
+            ticks.current % 5 === 0 || project.dev === undefined
+              ? await readDevCount(
+                  project,
+                  state.workspaces.find((entry) => entry.label === project.label)
+                    ?.workspace_id ?? null
+                )
+              : project.dev,
         }))
       )
     );
@@ -3247,6 +3318,15 @@ export default async function projects(program: any) {
             discoverProjects(root),
             readHerdrState(),
           ]);
+          await Promise.all(
+            found.map(async (project) => {
+              project.dev = await readDevCount(
+                project,
+                herdr.workspaces.find((entry) => entry.label === project.label)
+                  ?.workspace_id ?? null
+              );
+            })
+          );
           const saved = readSettings();
           const name = options.view ?? saved.startView;
           const view = name ? saved.views?.[name] : undefined;
@@ -3276,6 +3356,7 @@ export default async function projects(program: any) {
                 repo: row.project?.repo || null,
                 branch: row.branch || null,
                 changes: row.changes || null,
+                dev: row.dev || null,
                 tags: row.tags,
                 groups: row.groups,
                 apps: row.project?.apps ?? [],

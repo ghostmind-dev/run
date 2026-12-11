@@ -202,6 +202,8 @@ export interface Backend {
   closeTab(workspace: string, tab: string): Promise<void>;
   focusWorkspace(workspace: string): Promise<void>;
   closeWorkspace(workspace: string, machine?: string | null): Promise<void>;
+  /** Give a workspace another label */
+  renameWorkspace(workspace: string, label: string): Promise<void>;
   /** The text of a pane: its screen and what scrolled off it */
   read(pane: string): Promise<string>;
   /** Press Ctrl-C in a pane */
@@ -359,6 +361,10 @@ const herdrBackend: Backend = {
     if (!isOk) throw new Error(output);
   },
 
+  async renameWorkspace(workspace, label) {
+    await herdrJson(['workspace', 'rename', workspace, label]);
+  },
+
   async read(pane) {
     const { isOk, stdout, output } = await herdrExec([
       'pane', 'read', pane, '--source', 'recent', '--lines', '2000', '--format', 'text',
@@ -494,6 +500,10 @@ const rexBackend: Backend = {
 
   async closeWorkspace(workspace, machine = null) {
     await rexDo(onHost(machine, ['kill', workspace]));
+  },
+
+  async renameWorkspace(workspace, label) {
+    await rexDo(['session', 'rename', workspace, label]);
   },
 
   async read(pane) {

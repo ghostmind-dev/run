@@ -15,7 +15,7 @@ commands and everything it knows comes from each folder's `meta.json`.
 | `run project start [profile]` | Starts the routines of the current folder's project: one profile, or all. What already runs is left alone |
 | `run project status` | What each routine pane of the current folder's project is running |
 | `run workspace …` | Builds and closes workspaces from the command line, in herdr or Rex, whichever the terminal runs in. `run herdr …` and `run rex …` name one (see *herdr or Rex*) |
-| `run dev up\|down\|status\|logs` | A project's dev routines in the background, in a workspace of their own (`<project>-dev`), with no tab to look at. See *Background dev* |
+| `run dev up\|down\|status\|logs` | A project's dev routines in the background, in the project's workspace, with no tab to look at. See *Background dev* |
 | `run sync [project]` | Start of work: fetches every project and fast-forwards the ones that are clean, closed and only behind. Everything else is left and reported. `--dry-run` fetches and says what it would pull. `--done` is the end of work: changes nothing, lists what is not on the remote, exits 1 when there is any. `--json` for scripts |
 | `run upgrade` | Installs the latest release the way `run` was installed (JSR or npm), then updates this plugin. `--check` only compares. A `run` from a checkout says to `git pull` instead |
 | `run kit` | The control panel for what Claude loads: plugins, skills, agents, MCP servers. Search, inspect, turn on or off everywhere or in one project |
@@ -149,7 +149,7 @@ Do not read the screen or walk the folders: ask `run` for JSON.
 
 | Command | Answers |
 |---|---|
-| `run projects --json` | Every project: `name`, `machine`, `status`, `label` (its workspace label), `path`, `folder`, `org` and `repo` (where it is pushed, `null` when nowhere), `branch`, `changes`, `tags`, `groups`, `apps`, the `routines` its panes name, the `tabs` of its workspace with the routines each could run, and its open `workspace` (id, size, agents) or `null`. Also the `root`, the machine that answered (`host`), the project whose workspace the command runs in (`here`, `null` outside one), the other `machines` with whether each answers, the multiplexer read (`mux`: `herdr` or `rex`), whether it runs (`herdr.isRunning`, whichever it is), and the saved `views` |
+| `run projects --json` | Every project: `name`, `machine`, `status`, `label` (its workspace label), `path`, `folder`, `org` and `repo` (where it is pushed, `null` when nowhere), `branch`, `changes`, `dev` (its dev routines running out of how many, `3/8`; `null` when it has none), `tags`, `groups`, `apps`, the `routines` its panes name, the `tabs` of its workspace with the routines each could run, and its open `workspace` (id, size, agents) or `null`. Also the `root`, the machine that answered (`host`), the project whose workspace the command runs in (`here`, `null` outside one), the other `machines` with whether each answers, the multiplexer read (`mux`: `herdr` or `rex`), whether it runs (`herdr.isRunning`, whichever it is), and the saved `views` |
 | `run projects --json --view <name>` | The same, for the projects of one view |
 | `run projects --json --panes` | Adds `panes` to each open project: every pane's `paneId`, `tab`, `name`, `cwd`, `routine`, whether it is idle or holds an agent, and what is `running` |
 
@@ -420,17 +420,22 @@ Machines share work through git only, so a folder is brought up to date when wor
 
 ## Background dev
 
-`run dev` runs a project's dev watchers (`skaffold dev`) without a visible tab per app. They live in a workspace of their own, `<project>-dev`, one tab per app, which the multiplexer keeps running with no window attached. The project's own workspace does not need to be open. Run it on the machine where the dev cluster is (`ssh <host> run dev up <project>` from another one).
+`run dev` runs a project's dev watchers (`skaffold dev`) with no visible tab per app. They live in the project's own workspace, the one named after the project, which the multiplexer keeps running with no window attached. Run it on the machine where the dev cluster is (`ssh <host> run dev up <project>` from another one).
 
 | Command | What it does |
 |---|---|
-| `run dev up <project>` | Starts each app's dev routine. An app already running is left alone; one whose watcher stopped is started again. `--profile <name>` and `--only <app,...>` narrow it; `--dry-run` shows the list |
+| `run dev up <project>` | Starts each app's dev routine. An app already running is left alone; one whose watcher stopped is started again. `--profile <name>` and `--only <app,...>` narrow it; `--dry-run` shows the list; `--all` does every project that has dev routines |
 | `run dev status [project]` | Per app: `running`, `error` (running, and the last 30 lines of output hold an error), `stopped` or `down`. With no project: one line per project, `3/8`. `--json` |
 | `run dev logs <project> <app>` | The end of the watcher's output (`--lines <n>`, `--follow`) |
-| `run dev down <project>` | Presses Ctrl-C in each watcher, then closes the workspace. `--only` stops some. The pods stay in the cluster |
+| `run dev down <project>` | Presses Ctrl-C in each watcher. `--only` stops some. The pods stay in the cluster |
 
 - **Which routines:** the panes of the project's `meta.json` files that name a routine called `dev_keep` or `dev`. Nothing else is configured: a pane naming `extension_start`, `mobile_local_device` or `console` is never started.
 - **An app's name** is its tab's label (its pane's name when two dev panes share a tab). `run dev status <project>` lists them.
 - **Order:** apps in a folder called `db` start first. Nothing waits for the database to be ready.
-- **Not the same as the project's workspace:** a watcher started in a pane of the project's own workspace is not seen by `run dev status`, and `run dev up` would start a second one. Use one way per project.
-- The dashboard lists `<project>-dev` as a stray workspace for now.
+- **One workspace per project, one watcher per app.** `run dev` and `run workspace init` share the workspace:
+  - *Workspace closed:* `run dev up` creates it with one tab per app, each holding the one pane its routine names.
+  - *Workspace already built by `run workspace init`:* `run dev up` types the routine into the pane that names it, exactly as `run project start` does, and `run project status` shows the same panes.
+  - *Dev already running, then `run workspace init <label> --all`:* it adds the tabs the workspace lacks (a `claude` tab, a shell) and skips the tabs that exist, so the extra panes of an app's tab (a console beside the server) are not added.
+- **`down` closes the workspace only when it holds nothing but dev panes.** With a Claude tab or a shell in it, the workspace stays and its dev panes go idle.
+- **A `<project>-dev` workspace from run 0.21.0** is read as it is by `status`, `logs` and `down`. `run dev up <project>` renames it to the project's name and names its panes, without touching the watchers.
+- The dashboard's DEV column and the `dev` field of `run projects --json` give the same count, `8/8`, re-read about every 50 seconds.
