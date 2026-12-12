@@ -632,7 +632,9 @@ function onMachine(target: string, command: string) {
     '-o',
     'ConnectTimeout=6',
     target,
-    `${REMOTE_PATH} RUN_NO_MACHINES=1 ${command}`,
+    // The other machine answers for the multiplexer read here, whatever
+    // its own default is
+    `${REMOTE_PATH} RUN_NO_MACHINES=1 RUN_MUX=${currentMux()} ${command}`,
   ]);
 }
 

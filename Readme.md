@@ -285,7 +285,7 @@ the command: `run routine -g morning`.
 
 A workspace is built in [herdr](https://herdr.dev) or in [Rex](https://www.superlogical.com/rex), and both can be used side by side. In Rex a workspace is a session, a tab is a window and a pane is a block.
 
-- `run projects`, `run project …` and `run workspace …` (alias `run ws`) use the multiplexer the terminal runs in: herdr inside herdr, Rex inside Rex, Rex anywhere else. `RUN_MUX=herdr` or `RUN_MUX=rex` overrides the detection.
+- `run projects`, `run project …` and `run workspace …` (alias `run ws`) use the multiplexer the terminal runs in: herdr inside herdr, Rex inside Rex, herdr anywhere else. `RUN_MUX=herdr` or `RUN_MUX=rex` overrides the detection.
 - `run herdr …` and `run rex …` take the same subcommands and always use their own.
 - In `meta.json`, `herdr` and `rex` are two keys with the same shape. A file with only one of them is used for both, so a project is written once. Add the second key only when the two workspaces must differ.
 - Other machines: in herdr they are its saved machines (`herdr machine add`); in Rex they are its hosts with an `ssh://` address (`rex hosts add m1 ssh://m1`). Either way the machine lists its own folders with `run projects --json` over SSH; in Rex its sessions are read from here with `rex -S <host>`.
