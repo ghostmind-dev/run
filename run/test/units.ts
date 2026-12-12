@@ -167,7 +167,7 @@ Deno.test('the multiplexer is the one named, else the one the terminal runs in',
 
   try {
     set({});
-    assertEquals(currentMux(), 'rex');
+    assertEquals(currentMux(), 'herdr');
     set({ REX_BLOCK: 'block:1' });
     assertEquals(currentMux(), 'rex');
     // herdr running inside a Rex terminal is the one on screen

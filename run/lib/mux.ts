@@ -44,7 +44,7 @@ export function setMux(mux: Mux | null): void {
 /**
  * The multiplexer in use: the one a command named, else `RUN_MUX`, else the
  * one this terminal runs in. herdr inside a Rex terminal is herdr: the inner
- * one is the one on screen. Outside both, Rex.
+ * one is the one on screen. Outside both, herdr.
  */
 export function currentMux(): Mux {
   if (forced) return forced;
@@ -54,9 +54,9 @@ export function currentMux(): Mux {
   if (Deno.env.get('REX_BLOCK') || Deno.env.get('TERM_PROGRAM') === 'rex') {
     return 'rex';
   }
-  // Outside both, Rex: it is the one in daily use; herdr is still reached
-  // from inside it, or with `run herdr …`
-  return 'rex';
+  // Outside both (SSH, a script), herdr: it is the one in daily use; Rex is
+  // reached from inside it, with `RUN_MUX=rex` or with `run rex …`
+  return 'herdr';
 }
 
 /**
