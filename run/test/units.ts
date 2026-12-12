@@ -1,10 +1,10 @@
 import { assertEquals } from 'jsr:@std/assert';
 import { join } from 'node:path';
-import { devPaneOf, discoverProjects } from '../lib/projects.tsx';
+import { devPaneOf, discoverProjects, processesOf } from '../lib/projects.tsx';
 import { planStart, profilesOf } from '../lib/start.ts';
-import { devApps, troubleIn } from '../lib/dev.ts';
+import { selectProcesses, troubleIn } from '../lib/process.ts';
 import { parseStatus, pendingOf, planSync } from '../lib/sync.ts';
-import { currentMux, setMux, workspacesOf } from '../lib/mux.ts';
+import { workspacesOf } from '../lib/mux.ts';
 
 async function writeMeta(folder: string, meta: Record<string, unknown>) {
   await Deno.mkdir(folder, { recursive: true });
@@ -21,13 +21,13 @@ Deno.test('discoverProjects lists project roots and counts their apps', async ()
       type: 'project',
       tags: ['audio'],
       groups: ['band'],
-      herdr: { workspaces: [{ label: 'music', tabs: [] }] },
+      rex: { workspaces: [{ label: 'music', tabs: [] }] },
     });
     await writeMeta(join(root, 'studio', 'music', 'ui'), {
       id: 'b',
       name: 'ui',
       type: 'app',
-      herdr: {
+      rex: {
         workspaces: [
           {
             label: 'music',
@@ -143,45 +143,12 @@ Deno.test('planStart leaves a busy pane alone and starts the idle ones of the pr
   assertEquals(profilesOf(routines), ['mcp', 'ios']);
 });
 
-Deno.test('a meta.json with one of herdr and rex is used for both', () => {
-  const herdr = [{ label: 'a', tabs: [] }];
+Deno.test('a workspace is read from the rex key of a meta.json', () => {
   const rex = [{ label: 'b', tabs: [] }];
 
-  assertEquals(workspacesOf({ herdr: { workspaces: herdr } }, 'rex'), herdr);
-  assertEquals(workspacesOf({ rex: { workspaces: rex } }, 'herdr'), rex);
-  assertEquals(
-    workspacesOf({ herdr: { workspaces: herdr }, rex: { workspaces: rex } }, 'rex'),
-    rex
-  );
-  assertEquals(workspacesOf({}, 'rex'), []);
-});
-
-Deno.test('the multiplexer is the one named, else the one the terminal runs in', () => {
-  const saved = ['RUN_MUX', 'HERDR_ENV', 'REX_BLOCK', 'TERM_PROGRAM'].map(
-    (name) => [name, Deno.env.get(name)] as const
-  );
-  const set = (values: Record<string, string>) => {
-    for (const [name] of saved) Deno.env.delete(name);
-    for (const [name, value] of Object.entries(values)) Deno.env.set(name, value);
-  };
-
-  try {
-    set({});
-    assertEquals(currentMux(), 'herdr');
-    set({ REX_BLOCK: 'block:1' });
-    assertEquals(currentMux(), 'rex');
-    // herdr running inside a Rex terminal is the one on screen
-    set({ REX_BLOCK: 'block:1', HERDR_ENV: '1' });
-    assertEquals(currentMux(), 'herdr');
-    set({ HERDR_ENV: '1', RUN_MUX: 'rex' });
-    assertEquals(currentMux(), 'rex');
-    setMux('herdr');
-    assertEquals(currentMux(), 'herdr');
-  } finally {
-    setMux(null);
-    set({});
-    for (const [name, value] of saved) if (value !== undefined) Deno.env.set(name, value);
-  }
+  assertEquals(workspacesOf({ rex: { workspaces: rex } }), rex);
+  assertEquals(workspacesOf({ other: { workspaces: rex } }), []);
+  assertEquals(workspacesOf({}), []);
 });
 
 Deno.test('sync pulls only a clean, closed project that is behind', () => {
@@ -215,26 +182,38 @@ Deno.test('sync --done lists what is not on the remote', () => {
   );
 });
 
-Deno.test('dev apps are the panes naming dev or dev_keep, database first', () => {
-  const pane = (tab: string, name: string, routine: string, profiles: string[] = []) => ({
-    tab,
-    pane: name,
-    routine,
-    profiles,
-    path: `/p/${tab}`,
-  });
-  const routines = [
-    pane('chrome', 'chrome-extension', 'extension_start', ['extension']),
-    pane('chrome', 'chrome-server', 'dev_keep', ['extension']),
-    pane('db', 'db-server', 'dev_keep', ['web']),
-    pane('db', 'db-console', 'console', ['web']),
-    pane('ui', 'ui-server', 'dev', ['web']),
+Deno.test('processes come from the processes blocks only', () => {
+  const project = { path: '/p', routines: [] as any[] };
+  const metas = [
+    { path: '/p', meta: { name: 'p', type: 'project' } },
+    { path: '/p/ui', meta: { name: 'ui', processes: { dev: { routine: 'dev_keep', profiles: ['web'] } } } },
+    { path: '/p/db', meta: { name: 'db', processes: { server: { command: 'bash scripts/dev.sh', profiles: ['web'] } } } },
+    {
+      path: '/p/native',
+      meta: {
+        name: 'native',
+        processes: { server: { routine: 'dev_keep' }, device: { routine: 'mobile_local_device', auto: false } },
+      },
+    },
   ];
-  assertEquals(devApps(routines).map((app) => app.name), ['db', 'chrome', 'ui']);
-  assertEquals(devApps(routines, { profile: 'web' }).map((app) => app.name), ['db', 'ui']);
-  assertEquals(devApps(routines, { only: ['ui-server'] }).map((app) => app.name), ['ui']);
-  assertEquals(troubleIn('Watching for changes...\nbuild failed: exit 1\nwaiting'), 'build failed: exit 1');
-  assertEquals(troubleIn('Deployments stabilized\nWatching for changes...'), null);
+  const found = processesOf(metas, project);
+  assertEquals(found.map((entry) => entry.name), ['db', 'ui', 'native-server', 'native-device']);
+  assertEquals([found[0].command, found[0].routine], ['bash scripts/dev.sh', null]);
+  assertEquals([found[1].command, found[1].routine], [null, 'dev_keep']);
+  assertEquals(selectProcesses(found).map((entry) => entry.name), ['db', 'ui', 'native-server']);
+  assertEquals(selectProcesses(found, { profile: 'web' }).map((entry) => entry.name), ['db', 'ui']);
+  assertEquals(selectProcesses(found, { only: ['native-device'] }).map((entry) => entry.name), ['native-device']);
+
+  // No processes block anywhere: no process, the project runs in its panes
+  assertEquals(processesOf([{ path: '/p', meta: {} }], project), []);
+
+  assertEquals(troubleIn(['Watching for changes...', 'build failed: exit 1', 'waiting']), 'build failed: exit 1');
+  assertEquals(troubleIn(['Deployments stabilized', 'Watching for changes...']), null);
+  // A probe failing while a pod starts, and an error the watcher got over
+  assertEquals(troubleIn(['- pod/x: Readiness probe failed: Get "http://1.2.3.4/health"', 'Waiting']), null);
+  assertEquals(troubleIn(['build failed: exit 1', 'Deployments stabilized in 10 seconds']), null);
+  // The word, in a line that says there is none
+  assertEquals(troubleIn(['LOG state {"app": {"error": null, "isLoading": false}}', '0 error(s), and 14 warning(s)']), null);
 });
 
 Deno.test('a dev routine is found in its named pane, or alone in its tab', () => {

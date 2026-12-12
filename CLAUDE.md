@@ -2,7 +2,7 @@
 
 This folder has two jobs.
 
-1. **It is the `run` CLI** (Deno, `run/`): the projects dashboard, routines, herdr workspaces, `meta.json`. The `run` skill (`plugin/skills/run/SKILL.md`) documents it; the installed `run` command executes this source directly.
+1. **It is the `run` CLI** (Deno, `run/`): the projects dashboard, routines, processes, workspaces, `meta.json`. The `run` skill (`plugin/skills/run/SKILL.md`) documents it; the installed `run` command executes this source directly.
 2. **It is the entrypoint of the whole Ghostmind ecosystem.** Work on any project often starts in a session here: creating a project, opening its space, moving a repo, shipping, checking what is clean, handing a task to another session. Things are run from here; the `system` plugin holds the rules they follow.
 
 ## Working across projects from here

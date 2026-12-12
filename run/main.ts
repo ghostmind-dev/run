@@ -2,17 +2,17 @@
  * @fileoverview Main entry point for @ghostmind/run
  *
  * This module exposes the toolkit programmatically: the projects dashboard,
- * herdr workspaces and routines.
+ * project workspaces and routines.
  *
  * @example
  * ```typescript
- * import { discoverProjects, readHerdrState } from "@ghostmind/run";
+ * import { discoverProjects, readServerState } from "@ghostmind/run";
  *
  * // Every folder under the root whose meta.json has type "project"
  * const projects = await discoverProjects("/Volumes/Projects");
  *
- * // The workspaces open in herdr right now
- * const { workspaces } = await readHerdrState();
+ * // The workspaces open right now
+ * const { workspaces } = await readServerState();
  * ```
  *
  * @module
@@ -31,11 +31,12 @@ expand(config({ override: true }));
 // STARTING PROGRAM
 ////////////////////////////////////////////////////////////////////////////////
 
-export * from './lib/dev.ts';
-export * from './lib/herdr.ts';
+export * from './lib/process.ts';
+export * from './lib/workspace.ts';
 export * from './lib/mux.ts';
 export * from './lib/projects.tsx';
 export * from './lib/routine.ts';
+export * from './lib/runner.ts';
 export * from './lib/sync.ts';
 
 ////////////////////////////////////////////////////////////////////////////////
