@@ -73,13 +73,41 @@
       "uniqueItems": true,
       "description": "Names of the groups this project belongs to: sets of projects worked on together, wherever their folders are. Set on a 'project' meta.json only."
     },
-    "herdr": {
-      "$ref": "#/$defs/workspaces",
-      "description": "The project's workspace, as built in herdr. 'herdr' and 'rex' hold the same shape and one of them is enough: with no 'rex' key this one is also used in Rex. Write both only when the two workspaces must differ."
+    "processes": {
+      "type": "object",
+      "description": "The processes of this app: what 'run process start' starts in the runner, with no pane. Each key names a process. In an app's meta.json a process is called after the app, or '<app>-<key>' when the app defines several; in the project's own meta.json it is called by its key.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The command the process runs, in this folder. It stays up: a watcher, a server. Like a routine it is split on spaces and run without a shell, so anything with cd, &&, pipes or quotes goes in a script."
+          },
+          "routine": {
+            "type": "string",
+            "description": "Instead of 'command': the name of a routine of this meta.json to run, when the same command should also be runnable by hand with 'run routine <name>'. 'command' wins when both are given."
+          },
+          "profiles": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "The profiles the process is part of: sets of processes started together ('run process start --profile web'). Names without spaces."
+          },
+          "auto": {
+            "type": "boolean",
+            "description": "Whether 'run process start' starts it when no process is named. Default true. false is for a process that needs a person or a device: it starts only when named ('run process start --only <name>')."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the process is, for a person or an agent reading the file."
+          }
+        },
+        "anyOf": [{ "required": ["command"] }, { "required": ["routine"] }],
+        "additionalProperties": false
+      }
     },
     "rex": {
       "$ref": "#/$defs/workspaces",
-      "description": "The project's workspace, as built in Rex (a workspace is a Rex session, a tab a window, a pane a block). 'rex' and 'herdr' hold the same shape and one of them is enough: with no 'herdr' key this one is also used in herdr. Write both only when the two workspaces must differ."
+      "description": "The project's workspace: a Rex session, where a tab is a window and a pane is a block. A project maps to one workspace."
     }
   },
   "required": [
@@ -89,7 +117,7 @@
   "$defs": {
     "workspaces": {
       "type": "object",
-      "description": "Workspace configuration for a multiplexer: herdr, or Rex (where a workspace is a session, a tab a window and a pane a block). A project maps to one workspace. Multiple meta.json files can contribute tabs to the same workspace label (assembled with --all).",
+      "description": "Workspace configuration: a Rex session, where a tab is a window and a pane is a block. A project maps to one workspace. Multiple meta.json files can contribute tabs to the same workspace label (assembled with --all).",
       "properties": {
         "workspaces": {
           "type": "array",
@@ -107,7 +135,7 @@
               "color": {
                 "type": "string",
                 "enum": ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"],
-                "description": "The project's colour: a mark beside the workspace in herdr's sidebar (Rex shows none). Set on the project's own meta.json. Switched on and off for every workspace with 'run herdr colors'."
+                "description": "The project's colour, for a tool that shows one beside the session (a sessions sidebar). run itself paints nothing. Set on the project's own meta.json."
               },
               "env": {
                 "type": "object",

@@ -1,75 +1,34 @@
 /**
- * @fileoverview The multiplexer behind a project's workspace: herdr or Rex
+ * @fileoverview The multiplexer behind a project's workspace: Rex
  *
  * `run` builds one workspace per project out of the tabs and panes its
- * meta.json files describe. Two programs can hold that workspace, and the two
- * live side by side:
+ * meta.json files describe. Rex holds that workspace:
  *
- * | run       | herdr     | Rex     |
- * | --------- | --------- | ------- |
- * | workspace | workspace | session |
- * | tab       | tab       | window  |
- * | pane      | pane      | block   |
+ * | run       | Rex     |
+ * | --------- | ------- |
+ * | workspace | session |
+ * | tab       | window  |
+ * | pane      | block   |
  *
- * This module is the only place that talks to either. It picks the one in
- * use (`currentMux`), reads a meta.json's workspaces for it (`workspacesOf`),
- * and gives the rest of `run` one set of operations (`backend`) and one shape
- * of state (`readMuxState`, `readMuxPanes`).
+ * This module is the only place that talks to it. It reads a meta.json's
+ * workspaces (`workspacesOf`) and gives the rest of `run` one set of
+ * operations (`backend`) and one shape of state (`readMuxState`,
+ * `readMuxPanes`), so that what holds the workspace can change without the
+ * rest of `run` knowing.
  *
  * @module
  */
 
 ////////////////////////////////////////////////////////////////////////////////
-// WHICH ONE
+// WORKSPACES OF A META.JSON
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * A multiplexer `run` can build workspaces in
+ * The workspaces a meta.json defines, under its `rex` key
  */
-export type Mux = 'herdr' | 'rex';
-
-/** Every multiplexer `run` knows */
-export const MUXES: Mux[] = ['herdr', 'rex'];
-
-let forced: Mux | null = null;
-
-/**
- * Use one multiplexer whatever the terminal is: `run herdr …` and `run rex …`
- * name theirs; null goes back to detection
- */
-export function setMux(mux: Mux | null): void {
-  forced = mux;
-}
-
-/**
- * The multiplexer in use: the one a command named, else `RUN_MUX`, else the
- * one this terminal runs in. herdr inside a Rex terminal is herdr: the inner
- * one is the one on screen. Outside both, herdr.
- */
-export function currentMux(): Mux {
-  if (forced) return forced;
-  const asked = Deno.env.get('RUN_MUX');
-  if (asked === 'herdr' || asked === 'rex') return asked;
-  if (Deno.env.get('HERDR_ENV') === '1') return 'herdr';
-  if (Deno.env.get('REX_BLOCK') || Deno.env.get('TERM_PROGRAM') === 'rex') {
-    return 'rex';
-  }
-  // Outside both (SSH, a script), herdr: it is the one in daily use; Rex is
-  // reached from inside it, with `RUN_MUX=rex` or with `run rex …`
-  return 'herdr';
-}
-
-/**
- * The workspaces a meta.json defines for a multiplexer. `herdr` and `rex`
- * hold the same shape; a meta.json with only one of them is used for both,
- * so a project is written once and opens in either.
- */
-export function workspacesOf(meta: any, mux: Mux = currentMux()): any[] {
-  const other: Mux = mux === 'herdr' ? 'rex' : 'herdr';
-  const own = meta?.[mux]?.workspaces;
-  if (Array.isArray(own)) return own;
-  const shared = meta?.[other]?.workspaces;
-  return Array.isArray(shared) ? shared : [];
+export function workspacesOf(meta: any): any[] {
+  const own = meta?.rex?.workspaces;
+  return Array.isArray(own) ? own : [];
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -101,19 +60,6 @@ async function exec(command: string, args: string[]): Promise<Output> {
   } catch (error) {
     return { isOk: false, stdout: '', output: String(error) };
   }
-}
-
-/** A herdr command on this machine's server, or on a saved machine's */
-function herdrExec(args: string[], machine: string | null = null) {
-  return exec('herdr', machine ? ['--machine', machine, ...args] : args);
-}
-
-/** A herdr command's `result`; throws when herdr refuses or is not running */
-async function herdrJson(args: string[]): Promise<any> {
-  const { isOk, stdout, output } = await herdrExec(args);
-  if (!isOk) throw new Error(output || `herdr ${args.join(' ')} failed`);
-  const text = stdout.trim();
-  return text ? JSON.parse(text).result : null;
 }
 
 /** The arguments that send a rex command to a saved host's server */
@@ -148,7 +94,7 @@ function parsed(text: string): any {
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * An open workspace, as either multiplexer lists it
+ * An open workspace, as the multiplexer lists it
  */
 export interface OpenWorkspace {
   id: string;
@@ -161,7 +107,6 @@ export interface OpenWorkspace {
  * What `run` asks of a multiplexer to build, show and close a workspace
  */
 export interface Backend {
-  name: Mux;
   /** Start the server when it is not running */
   ensureServer(): Promise<void>;
   /** The open workspaces; throws when the server is not running */
@@ -213,177 +158,9 @@ export interface Backend {
 const envArgs = (env: Record<string, string>) =>
   Object.entries(env).flatMap(([key, value]) => ['--env', `${key}=${value}`]);
 
-const herdrBackend: Backend = {
-  name: 'herdr',
-
-  async ensureServer() {
-    try {
-      await herdrJson(['workspace', 'list']);
-      return;
-    } catch {
-      // Not running: start it headless
-    }
-
-    // Detached with nohup so the server outlives this command
-    const starter = new Deno.Command('sh', {
-      args: ['-c', 'nohup herdr server >/dev/null 2>&1 &'],
-      stdin: 'null',
-      stdout: 'null',
-      stderr: 'null',
-    }).spawn();
-    await starter.status;
-
-    for (let attempt = 0; attempt < 50; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      try {
-        await herdrJson(['workspace', 'list']);
-        return;
-      } catch {
-        // Not ready yet
-      }
-    }
-    throw new Error('herdr server did not become ready in time');
-  },
-
-  async list() {
-    const list = await herdrJson(['workspace', 'list']);
-    return (list?.workspaces ?? []).map((workspace: any) => ({
-      id: workspace.workspace_id,
-      label: workspace.label,
-      tabCount: workspace.tab_count,
-      paneCount: workspace.pane_count,
-    }));
-  },
-
-  async focusedId() {
-    try {
-      const list = await herdrJson(['workspace', 'list']);
-      return (
-        (list?.workspaces ?? []).find((workspace: any) => workspace.focused)
-          ?.workspace_id ?? null
-      );
-    } catch {
-      return null;
-    }
-  },
-
-  async createWorkspace(label, cwd, env) {
-    const created = await herdrJson([
-      'workspace',
-      'create',
-      '--cwd',
-      cwd,
-      '--label',
-      label,
-      '--no-focus',
-      ...envArgs(env),
-    ]);
-    return { id: created.workspace.workspace_id, autoTab: created.tab.tab_id };
-  },
-
-  async tabLabels(workspace) {
-    const list = await herdrJson(['tab', 'list', '--workspace', workspace]);
-    return (list?.tabs ?? []).map((tab: any) => tab.label);
-  },
-
-  async createTab(workspace, label, cwd, env) {
-    const created = await herdrJson([
-      'tab',
-      'create',
-      '--workspace',
-      workspace,
-      '--cwd',
-      cwd,
-      '--label',
-      label,
-      '--no-focus',
-      ...envArgs(env),
-    ]);
-    return { tab: created.tab.tab_id, pane: created.root_pane.pane_id };
-  },
-
-  async split(pane, direction, cwd, kept, env) {
-    const result = await herdrJson([
-      'pane',
-      'split',
-      pane,
-      '--direction',
-      direction,
-      '--cwd',
-      cwd,
-      '--no-focus',
-      ...(kept !== undefined ? ['--ratio', kept.toFixed(2)] : []),
-      ...envArgs(env),
-    ]);
-    return result.pane.pane_id;
-  },
-
-  async renamePane(pane, name) {
-    await herdrJson(['pane', 'rename', pane, name]);
-  },
-
-  async zoomPane(pane) {
-    await herdrJson(['pane', 'zoom', pane, '--on']);
-  },
-
-  // herdr's `pane focus` only takes a direction: zooming a pane and back is
-  // the way to focus one by its id
-  async focusPane(pane) {
-    await herdrJson(['pane', 'zoom', pane, '--on']);
-    await herdrJson(['pane', 'zoom', pane, '--off']);
-  },
-
-  async type(pane, command, machine = null) {
-    const { isOk, output } = await herdrExec(
-      ['pane', 'run', pane, command],
-      machine
-    );
-    if (!isOk) throw new Error(output);
-  },
-
-  async focusTab(_workspace, tab) {
-    await herdrJson(['tab', 'focus', tab]);
-  },
-
-  async closeTab(_workspace, tab) {
-    await herdrJson(['tab', 'close', tab]);
-  },
-
-  async focusWorkspace(workspace) {
-    await herdrJson(['workspace', 'focus', workspace]);
-  },
-
-  async closeWorkspace(workspace, machine = null) {
-    const { isOk, output } = await herdrExec(
-      ['workspace', 'close', workspace],
-      machine
-    );
-    if (!isOk) throw new Error(output);
-  },
-
-  async renameWorkspace(workspace, label) {
-    await herdrJson(['workspace', 'rename', workspace, label]);
-  },
-
-  async read(pane) {
-    const { isOk, stdout, output } = await herdrExec([
-      'pane', 'read', pane, '--source', 'recent', '--lines', '2000', '--format', 'text',
-    ]);
-    if (!isOk) throw new Error(output);
-    return stdout;
-  },
-
-  async interrupt(pane) {
-    const { isOk, output } = await herdrExec(['pane', 'send-keys', pane, 'ctrl+c']);
-    if (!isOk) throw new Error(output);
-  },
-};
-
 // Rex finds a block from its full id alone: the id also names its session,
 // so `-s <block>` keeps a command off the session this terminal is in
 const rexBackend: Backend = {
-  name: 'rex',
-
   // `rex` starts its own server when none answers
   async ensureServer() {},
 
@@ -520,10 +297,10 @@ const rexBackend: Backend = {
 };
 
 /**
- * The operations of a multiplexer
+ * The operations of the multiplexer
  */
-export function backend(mux: Mux = currentMux()): Backend {
-  return mux === 'rex' ? rexBackend : herdrBackend;
+export function backend(): Backend {
+  return rexBackend;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -531,8 +308,8 @@ export function backend(mux: Mux = currentMux()): Backend {
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * Another machine a multiplexer has saved: `label` names it to the
- * multiplexer, `target` is what `ssh` takes to reach it
+ * Another machine Rex has saved: `label` names it to Rex, `target` is what
+ * `ssh` takes to reach it
  */
 export interface MuxMachine {
   label: string;
@@ -540,33 +317,24 @@ export interface MuxMachine {
 }
 
 /**
- * The machines a multiplexer has saved: herdr's machines
- * (`herdr machine add`) or Rex's hosts reached over SSH (`rex hosts add`)
+ * The machines Rex has saved: its hosts reached over SSH (`rex hosts add`)
  */
-export async function readMuxMachines(mux: Mux = currentMux()): Promise<MuxMachine[]> {
-  if (mux === 'rex') {
-    const { isOk, stdout } = await exec('rex', [
-      '--autostart=false',
-      'hosts',
-      'list',
-      '--json',
-    ]);
-    if (!isOk) return [];
-    return (parsed(stdout)?.hosts ?? []).flatMap((entry: any) => {
-      const endpoint = (entry.host?.endpoints ?? []).find((address: string) =>
-        address.startsWith('ssh://')
-      );
-      return entry.host?.label && endpoint
-        ? [{ label: entry.host.label, target: endpoint.slice('ssh://'.length) }]
-        : [];
-    });
-  }
-
-  const { isOk, output } = await herdrExec(['machine', 'list', '--json']);
+export async function readMuxMachines(): Promise<MuxMachine[]> {
+  const { isOk, stdout } = await exec('rex', [
+    '--autostart=false',
+    'hosts',
+    'list',
+    '--json',
+  ]);
   if (!isOk) return [];
-  return (parsed(output) ?? [])
-    .filter((machine: any) => machine.enabled !== false && machine.target)
-    .map((machine: any) => ({ label: machine.label, target: machine.target }));
+  return (parsed(stdout)?.hosts ?? []).flatMap((entry: any) => {
+    const endpoint = (entry.host?.endpoints ?? []).find((address: string) =>
+      address.startsWith('ssh://')
+    );
+    return entry.host?.label && endpoint
+      ? [{ label: entry.host.label, target: endpoint.slice('ssh://'.length) }]
+      : [];
+  });
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -615,11 +383,33 @@ async function rexAgent(
   block: string,
   host: string | null = null
 ): Promise<{ kind: string; status: string } | null> {
+  // One connection to the server per block: a dashboard that asked on every
+  // beat made twenty a second. An answer is kept for a while, longer for
+  // another host, and not all answers expire on the same beat.
+  const key = `${host ?? ''}|${block}`;
+  const kept = agentCache.get(key);
+  if (kept && kept.until > Date.now()) return kept.agent;
   const record = (await rexBlock(block, 'program_status', host))?.records?.[0];
-  return record?.app
-    ? { kind: record.app, status: record.state ?? 'unknown' }
+  const agent = record?.app
+    ? { kind: record.app as string, status: (record.state ?? 'unknown') as string }
     : null;
+  const life = host ? AGENT_LIFE_REMOTE_MS : AGENT_LIFE_MS;
+  agentCache.set(key, { agent, until: Date.now() + life * (1 + Math.random() / 2) });
+  if (agentCache.size > 2000) {
+    for (const [name, entry] of agentCache) {
+      if (entry.until <= Date.now()) agentCache.delete(name);
+    }
+  }
+  return agent;
 }
+
+// How long what a block says of its agent is believed
+const AGENT_LIFE_MS = 20_000;
+const AGENT_LIFE_REMOTE_MS = 60_000;
+const agentCache = new Map<
+  string,
+  { agent: { kind: string; status: string } | null; until: number }
+>();
 
 const SHELL = /^-?(zsh|bash|fish|sh|dash|ksh|nu)$/;
 
@@ -628,8 +418,7 @@ const SHELL = /^-?(zsh|bash|fish|sh|dash|ksh|nu)$/;
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * An open workspace with its agents, in the shape `herdr workspace list`
- * gives; a Rex session is read into the same one
+ * An open workspace with its agents: a Rex session
  */
 export interface MuxWorkspace {
   workspace_id: string;
@@ -644,7 +433,7 @@ export interface MuxWorkspace {
 }
 
 /**
- * The state of a multiplexer's server
+ * The state of the multiplexer's server
  */
 export interface MuxState {
   isRunning: boolean;
@@ -674,8 +463,7 @@ let ownId: string | null | undefined;
 /**
  * The id of the workspace this terminal is in; null outside the multiplexer
  */
-export function ownWorkspaceId(mux: Mux = currentMux()): string | null {
-  if (mux === 'herdr') return Deno.env.get('HERDR_WORKSPACE_ID') ?? null;
+export function ownWorkspaceId(): string | null {
   if (ownId !== undefined) return ownId;
   let found: string | null = null;
   if (Deno.env.get('REX_BLOCK')) {
@@ -698,72 +486,42 @@ export function ownWorkspaceId(mux: Mux = currentMux()): string | null {
 }
 
 /**
- * Read the open workspaces of a multiplexer, here or on a saved machine
- * (Rex: a host of `rex hosts`, reached with `rex -S`)
+ * Read the open workspaces, here or on a saved host (reached with `rex -S`)
  *
- * @returns Whether its server answers, and what is open in it
+ * @param machine - The host of `rex hosts` to read; null for this machine
+ * @returns Whether the server answers, and what is open in it
  */
 export async function readMuxState(
-  mux: Mux = currentMux(),
   machine: string | null = null
 ): Promise<MuxState> {
-  if (mux === 'rex') {
-    try {
-      const { sessions } = await rexJson(
-        onHost(machine, ['--autostart=false', 'ls', '--json'])
-      );
-      // A session of another host is never the one this terminal is in
-      const own = machine ? null : ownWorkspaceId('rex');
-      const workspaces = await Promise.all(
-        (sessions ?? []).map(async (session: any, index: number) => {
-          const windows = await rexWindows(session.session_id, machine);
-          const blocks = windows.flatMap((window) => window.blocks);
-          const agents = (
-            await Promise.all(blocks.map((block) => rexAgent(block.id, machine)))
-          ).filter((agent) => agent !== null);
-          return {
-            workspace_id: session.session_id,
-            label: session.label ?? '',
-            number: index + 1,
-            tab_count: windows.length,
-            pane_count: blocks.length,
-            agent_status: '',
-            // The session on screen is not the server's to know; the one this
-            // terminal is in is the one being looked at
-            focused: session.session_id === own,
-            agents,
-          };
-        })
-      );
-      return { isRunning: true, workspaces };
-    } catch {
-      return { isRunning: false, workspaces: [] };
-    }
-  }
-
-  const [list, agentList] = await Promise.all([
-    herdrExec(['workspace', 'list']),
-    herdrExec(['agent', 'list']),
-  ]);
-  if (!list.isOk) return { isRunning: false, workspaces: [] };
-
   try {
-    // A workspace's own agent_status reads "unknown" when it holds no agent
-    // at all, so which workspaces have one comes from the agents themselves
-    const agents: any[] = parsed(agentList.output)?.result?.agents ?? [];
-    const workspaces: any[] = JSON.parse(list.output).result?.workspaces ?? [];
-    return {
-      isRunning: true,
-      workspaces: workspaces.map((workspace) => ({
-        ...workspace,
-        agents: agents
-          .filter((agent) => agent.workspace_id === workspace.workspace_id)
-          .map((agent) => ({
-            kind: agent.agent ?? 'agent',
-            status: agent.agent_status ?? 'unknown',
-          })),
-      })),
-    };
+    const { sessions } = await rexJson(
+      onHost(machine, ['--autostart=false', 'ls', '--json'])
+    );
+    // A session of another host is never the one this terminal is in
+    const own = machine ? null : ownWorkspaceId();
+    const workspaces = await Promise.all(
+      (sessions ?? []).map(async (session: any, index: number) => {
+        const windows = await rexWindows(session.session_id, machine);
+        const blocks = windows.flatMap((window) => window.blocks);
+        const agents = (
+          await Promise.all(blocks.map((block) => rexAgent(block.id, machine)))
+        ).filter((agent) => agent !== null);
+        return {
+          workspace_id: session.session_id,
+          label: session.label ?? '',
+          number: index + 1,
+          tab_count: windows.length,
+          pane_count: blocks.length,
+          agent_status: '',
+          // The session on screen is not the server's to know; the one this
+          // terminal is in is the one being looked at
+          focused: session.session_id === own,
+          agents,
+        };
+      })
+    );
+    return { isRunning: true, workspaces };
   } catch {
     return { isRunning: false, workspaces: [] };
   }
@@ -773,95 +531,52 @@ export async function readMuxState(
  * Read what every pane of an open workspace is doing
  *
  * @param workspaceId - The workspace
- * @param machine - The saved machine (herdr) or host (Rex) it is on; null for this one
- * @param mux - The multiplexer holding it
+ * @param machine - The host it is on; null for this one
  * @returns One entry per pane, in the multiplexer's order
  */
 export async function readMuxPanes(
   workspaceId: string,
-  machine: string | null = null,
-  mux: Mux = currentMux()
+  machine: string | null = null
 ): Promise<MuxPane[]> {
-  if (mux === 'rex') {
-    let windows: RexWindow[] = [];
-    try {
-      windows = await rexWindows(workspaceId, machine);
-    } catch {
-      return [];
-    }
-    return await Promise.all(
-      windows.flatMap((window) =>
-        window.blocks.map(async (block) => {
-          const [process, agent] = await Promise.all([
-            rexBlock(block.id, 'process', machine),
-            rexAgent(block.id, machine),
-          ]);
-          const foreground = process?.foreground ?? {};
-          // Idle is the login shell itself in the foreground: one ancestor at
-          // most (`login`), where a command it started has the shell above it
-          const isIdle =
-            !process?.foreground ||
-            (SHELL.test(foreground.argv0 ?? foreground.name ?? '') &&
-              (process.ancestors ?? []).length <= 1);
-          // Rex gives the program's name; `ps` gives the line as it was typed
-          // (on this machine only: the pid of another host means nothing here)
-          const line =
-            isIdle || machine
-              ? ''
-              : (await exec('ps', ['-o', 'command=', '-p', String(foreground.pid)]))
-                  .stdout.trim();
-          return {
-            paneId: block.id,
-            tab: window.label,
-            name: block.label,
-            cwd: foreground.cwd ?? '',
-            isIdle,
-            agent: agent?.kind ?? null,
-            agentStatus: agent?.status ?? '',
-            cmdline: isIdle ? '' : line || foreground.name || 'running',
-          };
-        })
-      )
-    );
+  let windows: RexWindow[] = [];
+  try {
+    windows = await rexWindows(workspaceId, machine);
+  } catch {
+    return [];
   }
-
-  const result = (output: string) => parsed(output)?.result ?? {};
-  const [tabList, paneList] = await Promise.all([
-    herdrExec(['tab', 'list', '--workspace', workspaceId], machine),
-    herdrExec(['pane', 'list', '--workspace', workspaceId], machine),
-  ]);
-  const tabs: any[] = result(tabList.output).tabs ?? [];
-  const panes: any[] = result(paneList.output).panes ?? [];
-
   return await Promise.all(
-    panes.map(async (pane) => {
-      const tab = tabs.find((entry) => entry.tab_id === pane.tab_id);
-      const info =
-        result(
-          (
-            await herdrExec(
-              ['pane', 'process-info', '--pane', pane.pane_id],
-              machine
-            )
-          ).output
-        ).process_info ?? {};
-      const isIdle =
-        info.foreground_process_group_id === undefined ||
-        info.foreground_process_group_id === info.shell_pid;
-      const leader = (info.foreground_processes ?? []).find(
-        (process: any) => process.pid === info.foreground_process_group_id
-      );
-      return {
-        paneId: pane.pane_id,
-        tab: tab?.label ?? pane.tab_id,
-        name: pane.label ?? '-',
-        cwd: pane.cwd ?? '',
-        isIdle,
-        agent: pane.agent ?? null,
-        agentStatus: pane.agent_status ?? '',
-        cmdline: isIdle ? '' : (leader?.cmdline ?? 'running'),
-      };
-    })
+    windows.flatMap((window) =>
+      window.blocks.map(async (block) => {
+        const [process, agent] = await Promise.all([
+          rexBlock(block.id, 'process', machine),
+          rexAgent(block.id, machine),
+        ]);
+        const foreground = process?.foreground ?? {};
+        // Idle is the login shell itself in the foreground: one ancestor at
+        // most (`login`), where a command it started has the shell above it
+        const isIdle =
+          !process?.foreground ||
+          (SHELL.test(foreground.argv0 ?? foreground.name ?? '') &&
+            (process.ancestors ?? []).length <= 1);
+        // Rex gives the program's name; `ps` gives the line as it was typed
+        // (on this machine only: the pid of another host means nothing here)
+        const line =
+          isIdle || machine
+            ? ''
+            : (await exec('ps', ['-o', 'command=', '-p', String(foreground.pid)]))
+                .stdout.trim();
+        return {
+          paneId: block.id,
+          tab: window.label,
+          name: block.label,
+          cwd: foreground.cwd ?? '',
+          isIdle,
+          agent: agent?.kind ?? null,
+          agentStatus: agent?.status ?? '',
+          cmdline: isIdle ? '' : line || foreground.name || 'running',
+        };
+      })
+    )
   );
 }
 

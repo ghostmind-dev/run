@@ -7,7 +7,7 @@
     {
       "name": "run",
       "source": "./plugin",
-      "description": "How to use the run CLI: the projects dashboard, herdr workspaces, routines and meta.json"
+      "description": "How to use the run CLI: the projects dashboard, project workspaces, routines and meta.json"
     }
   ]
 }

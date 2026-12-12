@@ -15,10 +15,11 @@
 
 import chalk from 'npm:chalk@5.3.0';
 import { getSrc } from '../utils/divers.ts';
-import { backend, currentMux } from './mux.ts';
+import { backend } from './mux.ts';
+import { readRunner, startProcesses, whatRuns } from './runner.ts';
 import {
   discoverProjects,
-  readHerdrState,
+  readServerState,
   readPanes,
   runSelf,
   type PaneRoutine,
@@ -88,7 +89,7 @@ export function planStart(
 /**
  * The project the current folder belongs to, with its routines
  */
-async function currentProject(): Promise<Project> {
+async function currentProject(needsWorkspace = true): Promise<Project> {
   const root = await getSrc();
   const project = (await discoverProjects(root)).find(
     (entry) => entry.path === root
@@ -96,7 +97,7 @@ async function currentProject(): Promise<Project> {
   if (!project) {
     throw new Error(`no project here: no meta.json with "type": "project" above ${Deno.cwd()}`);
   }
-  if (!project.label) {
+  if (needsWorkspace && !project.label) {
     throw new Error(`${project.name} defines no workspace`);
   }
   return project;
@@ -106,8 +107,8 @@ async function currentProject(): Promise<Project> {
  * The panes of the project's open workspace; null when it is not open
  */
 async function openPanes(project: Project): Promise<PaneState[] | null> {
-  const herdr = await readHerdrState();
-  const workspace = herdr.workspaces.find(
+  const server = await readServerState();
+  const workspace = server.workspaces.find(
     (entry) => entry.label === project.label
   );
   if (!workspace) return null;
@@ -130,12 +131,24 @@ const shown = (running: string) =>
 async function start(profile: string | null, isDryRun: boolean): Promise<void> {
   const project = await currentProject();
 
-  if (project.routines.length === 0) {
-    console.log(chalk.yellow(`${project.name}: no pane names a routine`));
+  if (project.routines.length === 0 && project.processes.length === 0) {
+    console.log(chalk.yellow(`${project.name}: no pane names a routine, and it has no process`));
     return;
   }
 
-  const profiles = profilesOf(project.routines);
+  // A routine that is a process starts in the runner, not in its pane
+  const paneRoutines = project.routines.filter(
+    (routine) =>
+      !project.processes.some(
+        (entry) => entry.path === routine.path && entry.routine === routine.routine
+      )
+  );
+  const profiles = [
+    ...new Set([
+      ...profilesOf(project.routines),
+      ...project.processes.flatMap((entry) => entry.profiles),
+    ]),
+  ];
   if (profile && !profiles.includes(profile)) {
     throw new Error(
       `${project.name} has no profile '${profile}'` +
@@ -146,7 +159,7 @@ async function start(profile: string | null, isDryRun: boolean): Promise<void> {
   // Open the workspace, or add the tabs it lacks; existing tabs are untouched
   if (!isDryRun) {
     const init = await runSelf(
-      [currentMux(), 'init', project.label!, '--all', '--no-focus'],
+      ['workspace', 'init', project.label!, '--all', '--no-focus'],
       project.path
     );
     if (!init.isOk) {
@@ -155,13 +168,29 @@ async function start(profile: string | null, isDryRun: boolean): Promise<void> {
   }
 
   const panes = (await openPanes(project)) ?? [];
-  const plan = planStart(project.routines, panes, profile);
+  const plan = planStart(paneRoutines, panes, profile);
 
   console.log(
     chalk.green(
       `${isDryRun ? 'dry run: ' : ''}${project.name}, ${profile ? `profile ${profile}` : 'all routines'}`
     )
   );
+
+  const wanted = project.processes.filter(
+    (entry) => entry.isAuto && (!profile || entry.profiles.includes(profile))
+  );
+  const known = await readRunner(project.name, project.processes);
+  const toStart = wanted.filter(
+    (entry) => known.find((other) => other.name === entry.name)?.state !== 'running'
+  );
+  for (const entry of wanted) {
+    console.log(
+      toStart.includes(entry)
+        ? `  ${chalk.green('▶')} ${entry.name}: ${whatRuns(entry)} ${chalk.gray('(runner)')}`
+        : chalk.gray(`  = ${entry.name}: already running (runner)`)
+    );
+  }
+  if (!isDryRun && toStart.length > 0) await startProcesses(project.name, toStart);
 
   for (const { routine, pane } of plan.start) {
     // A pane that has wandered to another folder still runs its own routine
@@ -192,7 +221,7 @@ async function start(profile: string | null, isDryRun: boolean): Promise<void> {
     );
   }
 
-  if (plan.start.length === 0 && plan.missing.length === 0) {
+  if (plan.start.length === 0 && plan.missing.length === 0 && toStart.length === 0) {
     console.log(chalk.gray('  nothing to start'));
   }
 }
@@ -249,7 +278,21 @@ export default async function commandStart(program: any) {
   // `run projects` is every project at once
   const project = program
     .command('project')
-    .description("the project of the current folder: start its routines, see what runs");
+    .description(
+      "the project of the current folder: its processes panel; start its routines, see what runs"
+    )
+    .action(async () => {
+      // Alone, `run project` opens the processes panel of this folder's project
+      try {
+        const found = await currentProject(false);
+        const { openPanel } = await import('./panel.tsx');
+        await openPanel(found);
+        Deno.exit(0);
+      } catch (error: any) {
+        console.error(chalk.red(`❌ ${error?.message ?? error}`));
+        Deno.exit(1);
+      }
+    });
 
   project
     .command('start')

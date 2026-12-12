@@ -1,16 +1,12 @@
 ---
 name: reset
-description: Start the workspaces again from nothing, in herdr or in Rex (whichever is in use) - close every workspace, keep or build the `run` hub, then build only the project workspaces asked for, with nothing started, one profile started, or every routine started. Use when the user runs /run:reset, or says "reset my spaces", "wipe everything and open X", "start fresh", "I just restarted my computer", "herdr lost my spaces", "Rex has too many sessions open", "the spaces do not know their repository any more", "close everything and give me X and Y", "I only want the relay space", or names the set of projects they want open now.
+description: Start the Rex workspaces again from nothing - close every workspace, keep or build the `run` hub, then build only the project workspaces asked for, with nothing started, one profile started, or every routine started. Use when the user runs /run:reset, or says "reset my spaces", "wipe everything and open X", "start fresh", "I just restarted my computer", "Rex has too many sessions open", "the spaces do not know their repository any more", "close everything and give me X and Y", "I only want the relay space", or names the set of projects they want open now.
 ---
 
 # Reset the spaces
 
-It works on the multiplexer `run` detects: herdr inside herdr, Rex inside Rex (a workspace is
-then a Rex session); `RUN_MUX=herdr` or `RUN_MUX=rex` in front of the script names one. The
-other multiplexer's workspaces are not touched.
-
-After a restart of the Mac, herdr can bring workspaces back that no longer know their
-project. Repairing them one by one is slower than starting again. One script does it:
+A workspace is a Rex session. When too many are open, or some no longer match their
+project, repairing them one by one is slower than starting again. One script does it:
 
 ```bash
 "$SKILL_DIR/scripts/reset.sh" --dry-run relay            # print the plan, change nothing
@@ -19,7 +15,7 @@ project. Repairing them one by one is slower than starting again. One script doe
 "$SKILL_DIR/scripts/reset.sh"                            # only the run hub
 ```
 
-`SKILL_DIR` is this skill's folder. The script needs `jq` and the multiplexer running.
+`SKILL_DIR` is this skill's folder. The script needs `jq` and Rex running.
 
 ## What it does
 

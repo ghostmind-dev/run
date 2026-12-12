@@ -4,12 +4,12 @@
  * @fileoverview CLI entry point for @ghostmind/run
  *
  * This module provides the command-line interface for the @ghostmind/run toolkit,
- * allowing users to run routines and manage herdr workspaces from the terminal.
+ * allowing users to run routines and manage project workspaces from the terminal.
  *
  * @example
  * ```bash
- * # Open the herdr workspace defined in meta.json
- * run herdr init
+ * # Open the workspace defined in meta.json
+ * run workspace init <label> --all
  *
  * # Run a routine from meta.json
  * run routine test
@@ -60,8 +60,8 @@ program.version(
 // COMMAND
 ////////////////////////////////////////////////////////////////////////////////
 
-import commandDev from '../lib/dev.ts';
-import commandHerdr from '../lib/herdr.ts';
+import commandProcess from '../lib/process.ts';
+import commandWorkspace from '../lib/workspace.ts';
 import commandPlugins from '../lib/plugins.tsx';
 import commandProjects from '../lib/projects.tsx';
 import commandRoutine from '../lib/routine.ts';
@@ -134,8 +134,8 @@ function deprecationWarning(what: string) {
 // COMMANDS
 ////////////////////////////////////////////////////////////////////////////////
 
-await commandDev(program);
-await commandHerdr(program);
+await commandProcess(program);
+await commandWorkspace(program);
 await commandPlugins(program);
 await commandProjects(program);
 await commandRoutine(program);

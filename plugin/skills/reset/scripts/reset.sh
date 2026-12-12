@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the multiplexer in use (herdr or Rex, whichever `run` detects) again from nothing:
+# Starts the Rex sessions again from nothing:
 # closes every workspace, makes sure the hub (the `run`
 # project) has one, then builds the workspaces asked for.
 #   reset.sh [--dry-run] [<project>[:<profile>|:all]]...
@@ -24,9 +24,7 @@ done
 command -v jq >/dev/null || { echo "reset.sh: jq is required" >&2; exit 1; }
 
 projects="$(RUN_NO_MACHINES=1 run projects --json)" || { echo "reset.sh: run projects --json failed" >&2; exit 1; }
-mux="$(jq -r '.mux // "herdr"' <<<"$projects")"
-[ "$(jq -r '.herdr.isRunning' <<<"$projects")" = true ] || { echo "reset.sh: $mux is not running" >&2; exit 1; }
-echo "== In $mux"
+[ "$(jq -r '.server.isRunning' <<<"$projects")" = true ] || { echo "reset.sh: Rex is not running" >&2; exit 1; }
 
 # Two folders can carry the same project name: the one whose folder has that name wins.
 project() {
@@ -46,7 +44,7 @@ for spec in ${specs[@]+"${specs[@]}"}; do
   if [ -z "$p" ]; then
     echo "reset.sh: no project named $name" >&2; bad=1; continue
   fi
-  if [ "$(jq -r '.status' <<<"$p")" = "no herdr" ]; then
+  if [ "$(jq -r '.status' <<<"$p")" = "no workspace" ]; then
     echo "reset.sh: $name defines no workspace" >&2; bad=1; continue
   fi
   if [ -n "$profile" ] && [ "$profile" != all ] &&
@@ -64,7 +62,7 @@ echo "== Closed"
 closed=0
 while IFS=$'\t' read -r id label status; do
   [ -n "$id" ] || continue
-  # `here` is the workspace this terminal is in, as `run` reads it in either multiplexer
+  # `here` is the workspace this terminal is in
   if [ "$status" = here ]; then
     echo "  kept    $label ($id): this session runs in it"
     [ "$label" = "$HUB" ] && hub_kept=1
@@ -73,7 +71,7 @@ while IFS=$'\t' read -r id label status; do
   closed=1
   if [ "$dry" = 1 ]; then
     echo "  would close  $label ($id)"
-  elif run "$mux" terminate "$label" >/dev/null 2>&1; then
+  elif run workspace terminate "$label" >/dev/null 2>&1; then
     echo "  closed  $label ($id)"
   else
     echo "  ! could not close $label ($id)"
@@ -91,7 +89,7 @@ build() { # label path profile
   esac
   if [ "$dry" = 1 ]; then
     echo "  would build  $label ($path): $what"
-  elif out="$(cd "$path" && run "$mux" init "$label" "${args[@]}" 2>&1)"; then
+  elif out="$(cd "$path" && run workspace init "$label" "${args[@]}" 2>&1)"; then
     echo "  built   $label ($path): $what"
   else
     echo "  ! $label failed: $(tail -1 <<<"$out")"

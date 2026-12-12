@@ -1,6 +1,6 @@
 ---
 name: run
-description: How the Ghostmind `run` CLI works - the `run projects` dashboard, the workspaces it builds in herdr or in Rex (the user's choice of terminal multiplexer), routines and meta.json. Use when the user mentions `run projects`, `run routine`, `run workspace`, `run herdr`, `run rex`, working in Rex or in herdr, a Rex session or a herdr workspace of a project, the projects dashboard or TUI, opening, starting or closing a project's workspace, or when writing or editing a meta.json (routines, the `herdr` or `rex` block with its tabs and panes, a pane's routine or profiles, a project's colour, tags, groups, type project/app), or wants project colours in herdr's sidebar shown or hidden (`run herdr colors`), or wants to see, search or turn on and off Claude's plugins, skills, agents or MCP servers (`run kit`, alias `run plugins`). Also use when a routine fails, a project is missing from the dashboard, or a workspace shows as a stray.
+description: How the Ghostmind `run` CLI works - the `run projects` dashboard, the workspaces it builds in Rex (one session per project), routines and meta.json. Use when the user mentions `run projects`, `run routine`, `run workspace`, `run rex`, `run process`, `run sync`, a project's Rex session, the projects dashboard or TUI, opening, starting or closing a project's workspace, or when writing or editing a meta.json (routines, the `rex` block with its tabs and panes, a pane's routine or profiles, a project's colour, tags, groups, type project/app), or wants to see, search or turn on and off Claude's plugins, skills, agents or MCP servers (`run kit`, alias `run plugins`). Also use when a routine fails, a project is missing from the dashboard, or a workspace shows as a stray.
 ---
 
 # run
@@ -10,12 +10,13 @@ commands and everything it knows comes from each folder's `meta.json`.
 
 | Command | What it does |
 |---|---|
-| `run projects` | The dashboard: every project, its workspace (in herdr or in Rex), its git state. Where almost all the work happens |
+| `run projects` | The dashboard: every project, its workspace (a Rex session), its git state. Where almost all the work happens |
 | `run routine <name>` | Runs an entry of the folder's `routines` |
 | `run project start [profile]` | Starts the routines of the current folder's project: one profile, or all. What already runs is left alone |
 | `run project status` | What each routine pane of the current folder's project is running |
-| `run workspace …` | Builds and closes workspaces from the command line, in herdr or Rex, whichever the terminal runs in. `run herdr …` and `run rex …` name one (see *herdr or Rex*) |
-| `run dev up\|down\|status\|logs` | A project's dev routines in the background, in the project's workspace, with no tab to look at. See *Background dev* |
+| `run workspace …` | Builds and closes workspaces from the command line. `run rex …` is a second name for the same commands |
+| `run process start\|down\|status\|logs\|restart` | A project's processes, kept running by the runner with no pane. See *Processes: the runner* |
+| `run project` | The processes panel of the current folder's project |
 | `run sync [project]` | Start of work: fetches every project and fast-forwards the ones that are clean, closed and only behind. Everything else is left and reported. `--dry-run` fetches and says what it would pull. `--done` is the end of work: changes nothing, lists what is not on the remote, exits 1 when there is any. `--json` for scripts |
 | `run upgrade` | Installs the latest release the way `run` was installed (JSR or npm), then updates this plugin. `--check` only compares. A `run` from a checkout says to `git pull` instead |
 | `run kit` | The control panel for what Claude loads: plugins, skills, agents, MCP servers. Search, inspect, turn on or off everywhere or in one project |
@@ -28,7 +29,7 @@ morning`, `run -g workspace init home`). Without `-g` the global file is never r
 ## The dashboard: `run projects`
 
 A full-screen table of every project under the root, refreshed every 2 seconds.
-Run it in a pane of the multiplexer in use (herdr or Rex: see *herdr or Rex*). Under 72 columns (a phone) it shows NAME, CHANGES and STATUS only, with its own choice of columns.
+Run it in a Rex pane. Under 72 columns (a phone) it shows NAME, CHANGES and STATUS only, with its own choice of columns.
 
 **The root** is `--root <path>`, else `$RUN_PROJECT`, else the current folder.
 
@@ -43,15 +44,15 @@ never get a row. A folder with no `type`, or no `meta.json`, is not listed.
 | BRANCH | Checked-out branch. `no git`: not a repository. `<name> (local)`: no remote. `<sha> detached`: no branch |
 | CHANGES | A number: uncommitted files. `↑n`: commits not pushed. `↓n`: commits not pulled (as of the last fetch). `clean`: nothing pending. `-`: no repository |
 | STATUS | See below |
-| TABS, PANES | The open workspace's size, from the multiplexer |
+| TABS, PANES | The open workspace's size |
 | AGENTS | How many of the workspace's coding agents are working, out of how many it holds (`1 of 2`). `-`: it holds none. The pane view shows each one |
 | GROUPS, TAGS | The project's `groups` and `tags`. TAGS lists the tags in `meta.json` order, as many whole ones as fit, then `+n`: click the tags or press `i` to see them all |
 
-**Status** only describes the multiplexer in use, so the same project can be `open` in herdr and `closed` in Rex:
+**Status** says what Rex holds:
 
-- `open`: the project has a workspace. `focused`: it is the one on screen (herdr only: Rex does not say).
+- `open`: the project has a workspace. Rex does not say which session is on screen, so there is no `focused`.
 - `here`: the workspace the dashboard itself runs in. It is never closed from the dashboard.
-- `closed`: no workspace. `no herdr`: the project defines none, in either block (the name is older than Rex).
+- `closed`: no workspace. `no workspace`: the project's `meta.json` defines none.
 - `offline`: the project is on another machine that does not answer right now; it cannot be acted on.
 - `stray`: a workspace (a Rex session) whose label matches no project.
 
@@ -82,7 +83,7 @@ directory inside a pane changes nothing.
 
 ### Buttons
 
-- **Open**: builds the workspace of each closed target, in the background. It never switches to it: moving between workspaces is done in the multiplexer's own sidebar.
+- **Open**: builds the workspace of each closed target, in the background. It never switches to it: moving between workspaces is done in Rex's own sidebar.
 - **Close**: closes the workspace, which kills everything running in its panes. Asks first.
 - **Close others**: closes every open workspace except the target and `here`, strays included. Asks first.
 
@@ -149,24 +150,24 @@ Do not read the screen or walk the folders: ask `run` for JSON.
 
 | Command | Answers |
 |---|---|
-| `run projects --json` | Every project: `name`, `machine`, `status`, `label` (its workspace label), `path`, `folder`, `org` and `repo` (where it is pushed, `null` when nowhere), `branch`, `changes`, `dev` (its dev routines running out of how many, `3/8`; `null` when it has none), `tags`, `groups`, `apps`, the `routines` its panes name, the `tabs` of its workspace with the routines each could run, and its open `workspace` (id, size, agents) or `null`. Also the `root`, the machine that answered (`host`), the project whose workspace the command runs in (`here`, `null` outside one), the other `machines` with whether each answers, the multiplexer read (`mux`: `herdr` or `rex`), whether it runs (`herdr.isRunning`, whichever it is), and the saved `views` |
+| `run projects --json` | Every project: `name`, `machine`, `status`, `label` (its workspace label), `path`, `folder`, `org` and `repo` (where it is pushed, `null` when nowhere), `branch`, `changes`, `running` (its processes running out of how many, `3/8`; `null` when it has none), `processes` (their definitions), `tags`, `groups`, `apps`, the `routines` its panes name, the `tabs` of its workspace with the routines each could run, and its open `workspace` (id, size, agents) or `null`. Also the `root`, the machine that answered (`host`), the project whose workspace the command runs in (`here`, `null` outside one), the other `machines` with whether each answers, whether Rex's server runs (`server.isRunning`), and the saved `views` |
 | `run projects --json --view <name>` | The same, for the projects of one view |
 | `run projects --json --panes` | Adds `panes` to each open project: every pane's `paneId`, `tab`, `name`, `cwd`, `routine`, whether it is idle or holds an agent, and what is `running` |
 
 Typical questions and where the answer is:
 
 - *Which projects have work to commit or push?* `changes` is neither `clean` nor `null`.
-- *What is running right now?* `--panes`, then the panes whose `isIdle` is false.
+- *What is running right now?* Two places: `--panes`, then the panes whose `isIdle` is false, and `run process status <project> --json` for what the runner holds (`run process status --all --json` for every project). The `processes` skill has both.
 - *Where is project X and what can it run?* its `path`, and `tabs[].routines`.
 - *Which projects are open, and which have an agent working?* `workspace` is not `null`; `workspace.agents[].status`.
 
-`status` is one of `open`, `focused`, `here`, `closed`, `no herdr`, `stray`.
+`status` is one of `open`, `here`, `closed`, `no workspace`, `stray`.
 The output reflects the moment it is asked; nothing is cached.
 
 ## Acting from a session
 
 A Claude session in a pane can answer "where am I" and open things without asking the person. `run` says what
-exists and builds workspaces; the multiplexer's own skill (`rex` or `herdr`) drives a pane that is already there.
+exists and builds workspaces; the `rex` skill drives a pane that is already there.
 
 **Where am I.** One call, `run projects --json`:
 
@@ -174,7 +175,6 @@ exists and builds workspaces; the multiplexer's own skill (`rex` or `herdr`) dri
 |---|---|
 | Which machine am I on? | `host` (this machine's name). Rows with `machine: "local"` are on it; any other value is a saved machine's label, listed in `machines` |
 | Which project is this session in? | `here`: the project whose workspace this terminal is in. Its row has `status: "here"` and its `path`. `null` means the terminal is in no project's workspace |
-| Which multiplexer? | `mux`. Do not guess from the environment: `run` already did |
 | What is open? | The rows whose `workspace` is not `null`, on every machine. `--panes` adds what each pane runs |
 
 The hub is the `run` project: the workspace the person opens everything from. A session there acts on the other
@@ -192,7 +192,7 @@ It builds the tabs that are missing and starts nothing. Then, only when the pers
 |---|---|
 | One way of working | `run -p <path> project start <profile>` |
 | Every routine | `run -p <path> project start` |
-| One pane | `run -p <path> workspace init <label> --all --no-focus --start --only <tab/pane>` on a workspace not yet open; on an open one, type `run routine <name>` into that pane with the multiplexer's skill, after checking in `--panes` that it is idle |
+| One pane | `run -p <path> workspace init <label> --all --no-focus --start --only <tab/pane>` on a workspace not yet open; on an open one, type `run routine <name>` into that pane with the `rex` skill, after checking in `--panes` that it is idle |
 | See what would start | add `--dry-run` to `project start` |
 
 **Show it to the person**: `run workspace attach <label>` moves the screen to that workspace. Do it only when they
@@ -201,8 +201,7 @@ asked to go there; building never needs it.
 **Close one**: `run workspace terminate <label>`. It kills what runs in its panes: ask first, and never the `here` one.
 
 **On another machine** (`machine` is not `local`): the same commands run there over SSH, in the project's folder,
-naming the multiplexer because an SSH command is in no terminal: `ssh <host> 'run -p <path> rex init <label> --all
---no-focus'` (or `herdr`). An SSH command has a bare PATH: when `run` or `rex` is not found, prefix the PATH the
+`ssh <host> 'run -p <path> workspace init <label> --all --no-focus'`. An SSH command has a bare PATH: when `run` or `rex` is not found, prefix the PATH the
 way the dashboard does (`$HOME/.deno/bin`, `/opt/homebrew/bin`, and for Rex the folder of its bundled `rex`).
 Reading, typing into and closing a Rex session there go from here with `rex -S <label> …`.
 
@@ -211,14 +210,13 @@ Reading, typing into and closing a Rex session there go from here with `rex -S <
 
 ## Other machines
 
-The table also lists the projects of every machine the multiplexer in use has
-saved, with that machine's label in MACHINE: in herdr, `herdr machine add
-<ssh-host>`; in Rex, a host with an SSH address, `rex hosts add <label>
-ssh://<ssh-host>`. Opening one builds its workspace **on that machine**: its
-panes and routines run there, and the multiplexer shows it under that machine.
+The table also lists the projects of every machine Rex has saved with an SSH
+address (`rex hosts add <label> ssh://<ssh-host>`), with that machine's label
+in MACHINE. Opening one builds its workspace **on that machine**: its panes
+and routines run there, and Rex shows it under that host.
 
-- **How it reads them:** this machine runs `run projects --json` on the other one over SSH, about every 10 seconds, and merges the answer. So the other machine needs `run` (0.20 or later for Rex), the same multiplexer and its projects. `ssh <host> run upgrade` brings its `run` up to date.
-- **How it acts:** Open runs `run herdr init` or `run rex init` there, over SSH. Close, the pane view and starting a routine go from this machine: `herdr --machine <label>`, or `rex -S <label>`. In Rex what is open there is also read from here, and a session belongs to a project by its label. **Close others** only closes workspaces on the machines its targets are on.
+- **How it reads them:** this machine runs `run projects --json` on the other one over SSH, about every 10 seconds, and merges the answer. So the other machine needs `run` (0.23 or later), Rex and its projects. `ssh <host> run upgrade` brings its `run` up to date.
+- **How it acts:** Open runs `run workspace init` there, over SSH. Close, the pane view and starting a routine go from this machine with `rex -S <label>`. What is open there is also read from here, and a session belongs to a project by its label. **Close others** only closes workspaces on the machines its targets are on.
 - **When a machine does not answer:** its rows stay, dimmed, with status `offline`, and nothing can be done to them. The header says which machines are online.
 - **The same project on two machines** is two rows: each has its own branch and changes.
 - **The pane view (`p`) works for another machine too:** its panes are read and its routines started the same way, and `--json --panes` includes them. It refreshes a little slower than a local one.
@@ -258,7 +256,7 @@ applies and deletes them but does not create them.
 | `orgs` | its repository is pushed to one of these organizations or users (the ORG column); `none` takes the projects with no remote |
 | `openOnly` | it has a workspace open |
 | `changes` | `"pending"`: it has uncommitted files or commits to push or pull. `"uncommitted"`: it has uncommitted files; commits waiting to be pushed or pulled do not count. `"clean"`: it has none of these. A folder with no repository passes neither |
-| `status` | its STATUS is one of these: `open` (which also takes `focused` and `here`), `closed`, `no herdr`, `stray` |
+| `status` | its STATUS is one of these: `open` (which also takes `here`), `closed`, `no workspace`, `stray` |
 
 A project is listed when it passes every rule the view gives; a rule left out
 lets everything through. `startView` names the view the dashboard opens in;
@@ -295,7 +293,7 @@ projects' `meta.json` instead of widening the view.
 
 - `id` is 12 random characters; `name` is what the dashboard shows.
 - `tags` describe the project. `groups` name sets of projects worked on together, wherever their folders are.
-- The workspace is described under `rex` or `herdr`: same shape, and one of them is enough for both (see *herdr or Rex*). Fetch the schema before editing it: `https://raw.githubusercontent.com/ghostmind-dev/run/refs/heads/main/meta/schema.json`.
+- The workspace is described under `rex`. A `herdr` key from before 0.23.0 is no longer read: rename it to `rex`. Fetch the schema before editing it: `https://raw.githubusercontent.com/ghostmind-dev/run/refs/heads/main/meta/schema.json`.
 
 ## Routines
 
@@ -306,17 +304,14 @@ the current folder. With no name it asks which one.
 - `run routine a b` runs several routines at once. A routine cannot call other routines by name.
 - **Global routines**: `run -g routine <name>` runs a routine of `~/.config/run/meta.json`, from any folder. It runs in `~/.config/run`, so a routine that needs another folder goes in a script. Each machine has its own file (setup, starting the day's tools).
 
-## herdr or Rex
+## Rex
 
-A workspace is built in herdr or in Rex, two terminal multiplexers. Which one is the person's choice, and it can change from one day to the next: both can be installed, and a project can be open in both at once. Nothing in `run` prefers one, except that outside both (over SSH, in a script) it takes herdr. In Rex a workspace is a
-session, a tab is a window and a pane is a block.
+A workspace is a Rex session, a tab is a window and a pane is a block.
 
-- **Which one is used:** `run projects`, `run project …` and `run workspace …` use the multiplexer the terminal runs in: herdr inside herdr (`HERDR_ENV=1`, even when herdr itself runs in a Rex terminal), Rex inside Rex (`REX_BLOCK`), herdr anywhere else. A workspace open in the other multiplexer is not shown: `RUN_MUX=rex run projects` from a herdr terminal reads Rex. `RUN_MUX=herdr` or `RUN_MUX=rex` overrides the detection.
-- **Naming one:** `run herdr …` and `run rex …` take the same subcommands as `run workspace …` (alias `run ws`) and always use their own. Write `run workspace …` in instructions and in new routines, so they work in both; a routine written `run rex init …` or `run herdr init …` always opens in that one.
-- **meta.json:** `herdr` and `rex` are two keys with the same shape. A meta.json with only one of them is used for both: a `rex` block opens in herdr unchanged, and the other way round. Write one block; add the second only when the two workspaces must differ. When editing a project, keep the key it already uses.
-- **Other machines:** herdr's saved machines in herdr, Rex's hosts with an `ssh://` address in Rex (`rex hosts add m1 ssh://m1`). The machine lists its folders itself (`run projects --json` over SSH, so it needs `run` and key-based SSH); in Rex its sessions, panes, typing and closing go from here through `rex -S <host>`, and a session is matched to a project by its label. Opening a closed project there runs `run rex init` on that machine, which needs `run` 0.20.0 or later on it.
-- **What Rex lacks:** project colours (`run rex colors` says so) and `focused` (Rex does not say which session is on screen: the dashboard's own session reads `here`, the others `open`). `run rex attach <label>` switches the Rex app to that session; with no label it does nothing, because Rex is the terminal.
-- **`run projects --json`** names the multiplexer it read in `mux`.
+- **Commands:** `run workspace …` (alias `run ws`); `run rex …` is a second name for the same ones. Write `run workspace …` in instructions and routines.
+- **meta.json:** the workspace is the `rex` block. `run` up to 0.22 also read a `herdr` block and had `run herdr …`; both are gone, and `run workspace init` on a `meta.json` that still has only `herdr` says to rename the key.
+- **Other machines:** Rex's hosts with an `ssh://` address (`rex hosts add m1 ssh://m1`). The machine lists its folders itself (`run projects --json` over SSH, so it needs `run` and key-based SSH); its sessions, panes, typing and closing go from here through `rex -S <host>`, and a session is matched to a project by its label.
+- **What Rex does not say:** which session is on screen. The dashboard's own session reads `here`, the others `open`. `run workspace attach <label>` switches the Rex app to that session; with no label it does nothing, because Rex is the terminal.
 
 ## Workspaces
 
@@ -356,14 +351,13 @@ From the command line, in the project's folder:
 |---|---|
 | `run workspace init <label> --all` | Builds the workspace from every `meta.json` of the project. Tabs that exist are skipped |
 | `… --start` | Also types `run routine <name>` into each new pane that names one |
-| `… --start --only <tab/pane,...>` | Starts only those panes; the tab is named as the multiplexer shows it, with its app prefix |
+| `… --start --only <tab/pane,...>` | Starts only those panes; the tab is named as Rex shows it, with its app prefix |
 | `… --start --profile <name>` | Starts only the panes whose `profiles` include that name |
 | `… --reset` | Closes the workspace first |
 | `… --no-focus` | Ignores a workspace's `"focus": true`: you stay where you are. The dashboard always passes it |
-| `run workspace attach [label]` | herdr: attaches the terminal, on that workspace when named. Rex: switches the app to that session |
+| `run workspace attach <label>` | Switches the Rex app to that session |
 | `run workspace terminate <label>` | Closes it |
 | `run workspace list` | Lists open workspaces |
-| `run herdr colors [on\|off]` | Shows or hides every project's colour in herdr's sidebar. **With no argument it toggles**, so pass `on` or `off` unless a toggle is what was asked |
 
 To close every workspace and rebuild only some (after a restart of the Mac, or "close everything and give me X"), use the `reset` skill (`/run:reset`), not `--reset` one workspace at a time.
 
@@ -383,15 +377,9 @@ to a first, from anywhere inside the project:
 `init --start` only starts panes of the tabs it creates; `run project start` is the one
 that works on a workspace already open.
 
-### Project colours (herdr only)
+### Project colours
 
-Rex shows no project colours: `color` is kept in the block and ignored there. In herdr, a project can have a colour: a small `■` beside its workspace in herdr's sidebar.
-
-- **Set it** with `"color"` on the workspace in the project's own `meta.json`, next to `label`: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple` or `pink`. Any other value is ignored.
-- **Switch all of them** with `run herdr colors on` or `run herdr colors off`. The choice is kept (`colors` in `~/.config/run/projects.json`) and applies at once to every open workspace; a workspace built later follows it. `on` prints how many open workspaces were marked.
-- **There is no command to read the state**: `run herdr colors` alone changes it. Read `colors` in `~/.config/run/projects.json` instead (absent means on).
-- **How it reaches herdr:** `run` reports one token per workspace through herdr's API (`herdr workspace report-metadata <id> --source run --token color_<name>=■`, and `--clear-token color_<name>` for the others). herdr only paints a token its own config names, so `~/.config/herdr/config.toml` must list the `$color_*` tokens with their colours under `[ui.sidebar.spaces]`; after editing it, `herdr server reload-config`.
-- **A colour does not show**: colours are off, the value is not one of the eight, the workspace's label matches no project, or herdr's config lacks that `$color_*` token.
+A workspace can carry `"color"` in the project's own `meta.json`, next to `label`: `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `purple` or `pink`. `run` paints nothing with it: it is there for a tool that shows a colour beside the session.
 
 ## Traps
 
@@ -418,24 +406,40 @@ Machines share work through git only, so a folder is brought up to date when wor
 - **`--json`** prints `{ root, done, projects: [{ name, path, branch, result, detail }] }`, where `result` is `updated`, `ok`, `skipped`, `failed`, `pending` (with `--done`) or `no git`.
 - The dashboard's CHANGES column shows `↓n` for commits not pulled as of the last fetch; `run sync` is what fetches.
 
-## Background dev
+## Processes: the runner
 
-`run dev` runs a project's dev watchers (`skaffold dev`) with no visible tab per app. They live in the project's own workspace, the one named after the project, which the multiplexer keeps running with no window attached. Run it on the machine where the dev cluster is (`ssh <host> run dev up <project>` from another one).
+A project's long-running processes do not live in panes. Most are dev watchers (`skaffold dev`) and dev servers, but nothing in the runner is about dev: a process is any routine that stays up, and `dev` is just a name a project can give to a profile. `run` starts them in a **runner**: a supervisor per project that belongs to no terminal, keeps them alive when every window closes, and writes each one's output to a log file. The `processes` skill (`/run:processes`) is the short guide for an agent that only needs to look at them or act on them.
+
+**Defining them**, in each app's `meta.json`:
+
+```json
+"processes": {
+  "server": { "command": "bash scripts/dev.sh", "profiles": ["web"] }
+}
+```
+
+- **Key:** names the process. It is called after the app (`ui`), or `<app>-<key>` when the app defines several (`native-server`, `native-device`). In the project's own `meta.json` it is called by its key.
+- **`command`:** what it runs, in that folder. Like a routine it is split on spaces with no shell, so anything with `cd`, `&&`, pipes or quotes goes in a script.
+- **`routine`:** instead of `command`, the name of a routine of the same file, for a command that should also be runnable by hand with `run routine <name>`. Do not write the same command in both places.
+- **`profiles`:** the sets it starts with (`run process start --profile web`).
+- **`auto: false`:** it starts only when named. Use it for a process that needs a person or a device.
+- **Panes or runner, per project:** a pane that names a `routine` still starts it in that pane, as before; a process starts in the runner. A project with a few things to run can keep them in panes and write no `processes` block; one with many writes processes and keeps its tabs for work. A project can mix both. When a pane and a process name the same routine, starting the project sends it to the runner.
+- **Order:** processes in a folder called `db` start first. Nothing waits for the database to be ready.
+
+**Commands.** With no project named, they act on the project of the current folder.
 
 | Command | What it does |
 |---|---|
-| `run dev up <project>` | Starts each app's dev routine. An app already running is left alone; one whose watcher stopped is started again. `--profile <name>` and `--only <app,...>` narrow it; `--dry-run` shows the list; `--all` does every project that has dev routines |
-| `run dev status [project]` | Per app: `running`, `error` (running, and the last 30 lines of output hold an error), `stopped` or `down`. With no project: one line per project, `3/8`. `--json` |
-| `run dev logs <project> <app>` | The end of the watcher's output (`--lines <n>`, `--follow`) |
-| `run dev down <project>` | Presses Ctrl-C in each watcher. `--only` stops some. The pods stay in the cluster |
+| `run process start [project]` | Starts its processes; one already running is left alone. `--profile <name>`, `--only <a,b>`, `--dry-run`, `--all` (every project) |
+| `run process status [project]` | Per process: `running` (and since when), `error` (running, with an error in its last lines), `exit <code>`, `stopped`, `down`. `--all`: one line per project (`3/8`). `--json` |
+| `run process logs <project> [process]` | The end of its output: `--lines <n>`, `--follow`, `--json`. With no process: all of them together, in the order the lines came, each after its process's name |
+| `run process restart <project> <process...>` | Stops then starts them, from `meta.json` as it is now |
+| `run process stop [project]` | Stops them and ends the runner; `--only <a,b>` stops some and keeps it |
+| `run project` | The panel for this folder's project: the processes on the left, the selected one's log on the right, with a first row `all` that shows every process's lines together; `s` start, `x` stop, `r` restart, `a` start all, `X` stop all, `u`/`d` scroll, `q` leave |
 
-- **Which routines:** the panes of the project's `meta.json` files that name a routine called `dev_keep` or `dev`. Nothing else is configured: a pane naming `extension_start`, `mobile_local_device` or `console` is never started.
-- **An app's name** is its tab's label (its pane's name when two dev panes share a tab). `run dev status <project>` lists them.
-- **Order:** apps in a folder called `db` start first. Nothing waits for the database to be ready.
-- **One workspace per project, one watcher per app.** `run dev` and `run workspace init` share the workspace:
-  - *Workspace closed:* `run dev up` creates it with one tab per app, each holding the one pane its routine names.
-  - *Workspace already built by `run workspace init`:* `run dev up` types the routine into the pane that names it, exactly as `run project start` does, and `run project status` shows the same panes.
-  - *Dev already running, then `run workspace init <label> --all`:* it adds the tabs the workspace lacks (a `claude` tab, a shell) and skips the tabs that exist, so the extra panes of an app's tab (a console beside the server) are not added.
-- **`down` closes the workspace only when it holds nothing but dev panes.** With a Claude tab or a shell in it, the workspace stays and its dev panes go idle.
-- **A `<project>-dev` workspace from run 0.21.0** is read as it is by `status`, `logs` and `down`. `run dev up <project>` renames it to the project's name and names its panes, without touching the watchers.
-- The dashboard's DEV column and the `dev` field of `run projects --json` give the same count, `8/8`, re-read about every 50 seconds.
+- **In the dashboard:** PROCS shows `3/8`; `d` on a project opens its panel; the Open question lists the processes first, marked `(runner)`, and starts them in the runner instead of in panes. `run project start [profile]` does the same.
+- **Where things are:** `~/.local/state/run/processes/<project>/`: `<process>.log` and `_all.log`, the shared one (one earlier file kept past 5 MB), `state.json`, `supervisor.log`.
+- **Stopping** sends Ctrl-C to the process and everything it started, then kills what is left after 15 seconds. A watcher started with `--cleanup=false` leaves its pods in the cluster.
+- **It outlives its terminal:** the runner has a session of its own, so closing the tab, the window or Rex itself stops nothing.
+- **What it does not do:** restart a process that exited (it shows `exit <code>`: read its log, then `run process restart`), or survive a reboot (`run process start` again).
+- **Another machine:** `ssh <host> run process start <project>`; its count shows in the dashboard's PROCS column.
