@@ -28,12 +28,14 @@ run process status <project> --json     # every process of one project
 run process status --all --json         # every project on this machine
 ```
 
-Each process has `name`, `routine`, `path`, `state`, `pid`, `since`, `exitCode`, `log` (its file) and `trouble`.
+Each process has `name`, `routine`, `path`, `state`, `pid`, `since`, `exitCode`, `log` (its file), `lastOutput` and `trouble`.
+
+**Whether a process is up is `state`, and only `state`.** `trouble` is a line of its output, kept as a hint.
 
 | `state` | Meaning | What to do |
 |---|---|---|
 | `running`, `trouble` null | It works | Nothing |
-| `running`, `trouble` set | Its last 30 lines hold an error; it may have recovered since | Read the log before concluding |
+| `running`, `trouble` set | It is up. It wrote a line that looks like an error in the last ten minutes of output; that can be a request that failed, not the process | Read the log before concluding; never report it as down |
 | `exited` | It ended by itself, with `exitCode` | Read the log, fix the cause, then restart |
 | `stopped` | Someone stopped it | Start it only if asked |
 | `down` | Not started since the runner began | Start it only if asked |

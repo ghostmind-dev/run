@@ -13,6 +13,7 @@
  * @module
  */
 
+import process from 'node:process';
 import chalk from 'npm:chalk@5.3.0';
 import { getSrc } from '../utils/divers.ts';
 import { backend } from './mux.ts';
@@ -286,7 +287,26 @@ export default async function commandStart(program: any) {
       try {
         const found = await currentProject(false);
         const { openPanel } = await import('./panel.tsx');
-        await openPanel(found);
+        if (await openPanel(found)) {
+          // R in the panel: the command runs again in a child, so that code
+          // changed since this process started is the one that runs
+          const entry = new URL('../bin/cmd.ts', import.meta.url).href;
+          const child = new Deno.Command(Deno.execPath(), {
+            args: ['run', '-A', entry, ...Deno.args],
+            stdin: 'inherit',
+            stdout: 'inherit',
+            stderr: 'inherit',
+          }).spawn();
+          // This process only waits: it must not go on reading the keyboard,
+          // or it takes the first key meant for the new panel
+          try {
+            process.stdin.pause();
+            process.stdin.unref();
+          } catch {
+            // Nothing was reading
+          }
+          Deno.exit((await child.status).code);
+        }
         Deno.exit(0);
       } catch (error: any) {
         console.error(chalk.red(`❌ ${error?.message ?? error}`));

@@ -431,11 +431,11 @@ A project's long-running processes do not live in panes. Most are dev watchers (
 | Command | What it does |
 |---|---|
 | `run process start [project]` | Starts its processes; one already running is left alone. `--profile <name>`, `--only <a,b>`, `--dry-run`, `--all` (every project) |
-| `run process status [project]` | Per process: `running` (and since when), `error` (running, with an error in its last lines), `exit <code>`, `stopped`, `down`. `--all`: one line per project (`3/8`). `--json` |
+| `run process status [project]` | Per process: `running` (and since when; a recent error line of its output is shown beside it, and does not make it down), `exit <code>`, `stopped`, `down`. `--all`: one line per project (`3/8`). `--json` |
 | `run process logs <project> [process]` | The end of its output: `--lines <n>`, `--follow`, `--json`. With no process: all of them together, in the order the lines came, each after its process's name |
 | `run process restart <project> <process...>` | Stops then starts them, from `meta.json` as it is now |
 | `run process stop [project]` | Stops them and ends the runner; `--only <a,b>` stops some and keeps it |
-| `run project` | The panel for this folder's project: the processes on the left, the selected one's log on the right, with a first row `all` that shows every process's lines together; `s` start, `x` stop, `r` restart, `a` start all, `X` stop all, `u`/`d` scroll, `q` leave |
+| `run project` | The panel for this folder's project: the processes on the left, the selected one's log on the right, with a first row `all` that shows every process's lines together; `s` start, `x` stop, `r` restart, `a` start all, `X` stop all, `u`/`d` scroll, `space` pause, `w` the log alone over the whole width, `m` wheel scrolling, `c` copy the lines on screen, `enter` the whole log in `less`, `R` start the panel again from the code on disk, `f` follow, `q` leave. Text is selected and copied with the mouse; the log stands still while paused or scrolled back |
 
 - **In the dashboard:** PROCS shows `3/8`; `d` on a project opens its panel; the Open question lists the processes first, marked `(runner)`, and starts them in the runner instead of in panes. `run project start [profile]` does the same.
 - **Where things are:** `~/.local/state/run/processes/<project>/`: `<process>.log` and `_all.log`, the shared one (one earlier file kept past 5 MB), `state.json`, `supervisor.log`.

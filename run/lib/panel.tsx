@@ -33,6 +33,11 @@ import { allLogOf, startProcesses, stopProcesses, tailLog, whatRuns } from './ru
 // A LINE OF LOG
 ////////////////////////////////////////////////////////////////////////////////
 
+// Mouse reporting, for the wheel. Off, the terminal selects text with the
+// mouse; `?1007l` keeps the wheel from being sent as arrow keys instead
+const MOUSE_ON = '\x1b[?1000h\x1b[?1006h';
+const MOUSE_OFF = '\x1b[?1006l\x1b[?1000l\x1b[?1007l';
+
 /** A run of a log line drawn one way */
 interface Piece {
   text: string;
@@ -157,8 +162,9 @@ function pieces(line: string, width: number, theme: Theme): Piece[] {
 /** How a process reads in the list: its mark, its word, its colour */
 function shown(entry: ProcessReport, theme: Theme): { mark: string; word: string; color?: string } {
   if (entry.state === 'running') {
+    // Running either way: an error it wrote lately marks it, it does not make it down
     return entry.trouble
-      ? { mark: '●', word: 'error', color: theme.danger }
+      ? { mark: '●', word: `${ago(entry.since)} !`, color: theme.marked }
       : { mark: '●', word: ago(entry.since), color: theme.open };
   }
   if (entry.state === 'exited') {
@@ -168,7 +174,38 @@ function shown(entry: ProcessReport, theme: Theme): { mark: string; word: string
   return { mark: '–', word: 'down', color: theme.dim };
 }
 
-function Panel({ project, theme }: { project: Project; theme: Theme }) {
+// A log to open in the pager: the panel leaves, the pager shows, the panel comes back
+let pagerRequest: { path: string; selected: number } | null = null;
+
+// Asked with R: leave, then start again from the code on disk
+let isReloadRequested = false;
+
+/** Put a text on the clipboard: `pbcopy` on a Mac, else the terminal's own (OSC 52) */
+async function copyText(text: string): Promise<void> {
+  try {
+    const child = new Deno.Command('pbcopy', { stdin: 'piped', stdout: 'null', stderr: 'null' }).spawn();
+    const writer = child.stdin.getWriter();
+    await writer.write(new TextEncoder().encode(text));
+    await writer.close();
+    if ((await child.status).success) return;
+  } catch {
+    // No pbcopy here
+  }
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  process.stdout.write(`\x1b]52;c;${btoa(binary)}\x07`);
+}
+
+function Panel({
+  project,
+  theme,
+  initialSelected = 0,
+}: {
+  project: Project;
+  theme: Theme;
+  initialSelected?: number;
+}) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const [size, setSize] = useState({
@@ -176,16 +213,24 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
     rows: stdout.rows || 30,
   });
   const [processes, setProcesses] = useState<ProcessReport[]>([]);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(initialSelected);
   const [lines, setLines] = useState<string[]>([]);
   // Lines scrolled back from the end; 0 follows the output
   const [back, setBack] = useState(0);
   const [message, setMessage] = useState('');
+  // The log stands still while it is scrolled back or paused, so that text
+  // can be selected; the wheel is off unless asked for, because a terminal
+  // that reports the mouse to a program no longer selects text with it
+  const [isPaused, setIsPaused] = useState(false);
+  const [isWheelOn, setIsWheelOn] = useState(false);
+  const [isWide, setIsWide] = useState(false);
+  const isHeld = useRef(false);
   const isBusy = useRef(false);
-  const selectedRef = useRef(0);
+  const selectedRef = useRef(initialSelected);
   const backRef = useRef(0);
   selectedRef.current = selected;
   backRef.current = back;
+  isHeld.current = isPaused || back > 0;
 
   // One line is left free: a frame as tall as the screen makes it scroll
   const height = Math.max(size.rows - 4, 3);
@@ -195,6 +240,7 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
     setProcesses(now);
     // The first row is all of them together; the processes come after it
     const at = Math.min(selectedRef.current, now.length);
+    if (isHeld.current) return;
     setLines(
       await tailLog(at === 0 ? allLogOf(project.name) : now[at - 1].log, 2000, true)
     );
@@ -258,6 +304,33 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
       scroll(-(height - 1));
     } else if (input === 'f') {
       setBack(0);
+      setIsPaused(false);
+    } else if (input === 'R') {
+      isReloadRequested = true;
+      exit();
+    } else if (input === 'c') {
+      // What is on screen, as plain text: for a browser, an issue, an agent
+      // deno-lint-ignore no-control-regex
+      const plain = visible.map((line) => line.replace(/\x1b\[[0-9;]*m/g, '').replace('\t', ' │ '));
+      copyText(plain.join('\n') + '\n').then(() =>
+        setMessage(`copied the ${plain.length} lines on screen`)
+      );
+    } else if (key.return || input === 'o') {
+      // The whole log in the pager: search it, select in it, q comes back here
+      pagerRequest = {
+        path: isAll ? allLogOf(project.name) : current!.log,
+        selected: cursor,
+      };
+      exit();
+    } else if (input === ' ' || input === 'p') {
+      setIsPaused(!isPaused);
+    } else if (input === 'w') {
+      setIsWide(!isWide);
+    } else if (input === 'm') {
+      // The wheel scrolls the log, or the mouse selects text: one at a time
+      stdout.write(isWheelOn ? MOUSE_OFF : MOUSE_ON);
+      setIsWheelOn(!isWheelOn);
+      setMessage(isWheelOn ? 'mouse selects text' : 'wheel scrolls the log (m to select text again)');
     } else if (input === 's' && current) {
       act(`starting ${current.name}`, () => startProcesses(project.name, [current]));
     } else if (input === 'x' && current) {
@@ -285,8 +358,9 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
 
   const width = size.columns;
   const nameWidth = Math.max(...processes.map((entry) => entry.name.length), 8);
-  const left = Math.min(nameWidth + 13, Math.max(Math.floor(width / 2), 16));
-  const right = Math.max(width - left - 1, 1);
+  // Wide: the log alone, over the whole width, for reading and copying
+  const left = isWide ? 0 : Math.min(nameWidth + 13, Math.max(Math.floor(width / 2), 16));
+  const right = isWide ? width : Math.max(width - left - 1, 1);
   const running = processes.filter((entry) => entry.state === 'running').length;
   const end = lines.length - back;
   const visible = lines.slice(Math.max(end - height, 0), end);
@@ -294,7 +368,7 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
   const title = ` ${project.name} · processes`;
   const count = `${running}/${processes.length} running `;
   const hints =
-    ' ↑↓ select  s start  x stop  r restart  a start all  X stop all  u/d scroll  f follow  q back';
+    ' ↑↓ select  s start  x stop  r restart  a/X all  u/d scroll  space pause  c copy  enter open log  w wide  f follow  R reload  q back';
 
   return (
     <Box flexDirection="column">
@@ -319,6 +393,7 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
         const nameColumn = Math.min(nameWidth, Math.max(right - 12, 0));
         return (
           <Text key={index} backgroundColor={theme.background}>
+            {!isWide && (
             <Text
               color={isAt ? theme.title : index === 0 ? theme.label : look?.color}
               bold={isAt}
@@ -333,7 +408,8 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
                 left
               )}
             </Text>
-            <Text color={theme.accent}>│</Text>
+            )}
+            {!isWide && <Text color={theme.accent}>│</Text>}
             {isAll && nameColumn > 0 && (
               <Text color={fromAt === -1 ? theme.dim : NAME_COLORS[fromAt % NAME_COLORS.length]}>
                 {fitWide(from, nameColumn) + ' '}
@@ -358,8 +434,12 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
       })}
       <Text backgroundColor={theme.background} color={theme.label}>
         {fitWide(
-          ` ${message || (current?.trouble ? `${current.name}: ${current.trouble}` : (current ? `${whatRuns(current)} in ${current.path}` : isAll ? 'every process, in the order the lines came' : ''))}` +
-            (back > 0 ? `   (scrolled back ${back} lines)` : ''),
+          ` ${message || (current?.trouble ? `${current.name} ${current.state === 'exited' ? 'last said' : 'is running, and wrote'}: ${current.trouble}` : (current ? `${whatRuns(current)}${current.lastOutput && current.state === 'running' ? ` · last line ${ago(current.lastOutput)} ago` : ''} · ${current.path}` : isAll ? 'every process, in the order the lines came' : ''))}` +
+            (back > 0
+              ? `   (scrolled back ${back} lines, standing still: f follows)`
+              : isPaused
+                ? '   (paused: f follows)'
+                : ''),
           width
         )}
       </Text>
@@ -379,26 +459,55 @@ function Panel({ project, theme }: { project: Project; theme: Theme }) {
  *
  * @param project - The project whose processes to show
  * @param themeName - A theme of the dashboard; the saved one when not given
+ * @returns Whether the person asked to start it again from the code on disk
  */
-export async function renderPanel(project: Project, themeName?: string): Promise<void> {
+export async function renderPanel(project: Project, themeName?: string): Promise<boolean> {
   const wanted = themeName ?? readSettings().theme ?? DEFAULT_THEME;
   const theme = THEMES[wanted in THEMES ? wanted : DEFAULT_THEME];
   paintBackground(theme);
-  const app = render(<Panel project={project} theme={theme} />, {
-    exitOnCtrlC: false,
-  });
-  await app.waitUntilExit();
+  // The mouse selects text here, whatever the screen before was doing with it
+  Deno.stdout.writeSync(new TextEncoder().encode(MOUSE_OFF));
+  let selected = 0;
+  isReloadRequested = false;
+  while (true) {
+    pagerRequest = null;
+    const app = render(
+      <Panel project={project} theme={theme} initialSelected={selected} />,
+      { exitOnCtrlC: false }
+    );
+    await app.waitUntilExit();
+    Deno.stdout.writeSync(new TextEncoder().encode(MOUSE_OFF));
+    if (!pagerRequest) break;
+    const { path, selected: at }: { path: string; selected: number } = pagerRequest;
+    selected = at;
+    try {
+      // -R keeps the colours, +G starts at the end; the terminal is the pager's meanwhile
+      await new Deno.Command('less', {
+        args: ['-R', '+G', path],
+        stdin: 'inherit',
+        stdout: 'inherit',
+        stderr: 'inherit',
+      }).output();
+    } catch {
+      // No pager, or no log yet: back to the panel
+    }
+    // The pager left the alternate screen on its way out: back into it
+    Deno.stdout.writeSync(new TextEncoder().encode('\x1b[?1049h\x1b[H\x1b[2J'));
+    paintBackground(theme);
+  }
+  return isReloadRequested;
 }
 
 /**
  * Open the panel full screen, and give the terminal back as it was
  *
  * @param project - The project whose processes to show
+ * @returns Whether the person asked to start it again from the code on disk
  */
-export async function openPanel(project: Project): Promise<void> {
+export async function openPanel(project: Project): Promise<boolean> {
   const encoder = new TextEncoder();
-  // Alternate screen, with the wheel reported so that it scrolls the log
-  Deno.stdout.writeSync(encoder.encode('\x1b[?1049h\x1b[H\x1b[?1000h\x1b[?1006h'));
+  // Alternate screen. The mouse is left to the terminal, so that text can be selected
+  Deno.stdout.writeSync(encoder.encode('\x1b[?1049h\x1b[H'));
   // Each line is as wide as the screen: frames are written over one another,
   // without the erasing that makes a terminal flash
   const write = process.stdout.write.bind(process.stdout);
@@ -410,9 +519,9 @@ export async function openPanel(project: Project): Promise<void> {
       ...rest
     )) as typeof process.stdout.write;
   try {
-    await renderPanel(project);
+    return await renderPanel(project);
   } finally {
     process.stdout.write = write;
-    Deno.stdout.writeSync(encoder.encode('\x1b[?1006l\x1b[?1000l\x1b[?1049l'));
+    Deno.stdout.writeSync(encoder.encode(MOUSE_OFF + '\x1b[?1049l'));
   }
 }
