@@ -137,9 +137,18 @@ const list = (value?: string) =>
  * A process as `run process status` reports it
  */
 export interface ProcessReport extends ProcessStatus {
-  /** The last line of its output that looks like an error; null when none */
+  /**
+   * A recent line of its output that looks like an error; null when none. It
+   * says what the process wrote, not that it is down: `state` says that. An
+   * error the process has been silent about for ten minutes is no longer one.
+   */
   trouble: string | null;
+  /** When it last wrote anything; null when it has no log */
+  lastOutput: string | null;
 }
+
+/** After this long without a new line, an error at the end of a log is old news */
+const TROUBLE_LIFE_MS = 10 * 60 * 1000;
 
 /**
  * Read what each process of a project is doing
@@ -150,14 +159,26 @@ export interface ProcessReport extends ProcessStatus {
 export async function readProcesses(project: Project): Promise<ProcessReport[]> {
   const processes = await readRunner(project.name, project.processes);
   return await Promise.all(
-    processes.map(async (entry) => ({
-      ...entry,
-      // A process asked to stop has nothing left to say
-      trouble:
-        entry.state === 'running' || entry.state === 'exited'
-          ? troubleIn(await tailLog(entry.log, 40))
-          : null,
-    }))
+    processes.map(async (entry) => {
+      let written: Date | null = null;
+      try {
+        written = (await Deno.stat(entry.log)).mtime;
+      } catch {
+        // No log yet
+      }
+      // What a process that exited last said stays; a running one's error
+      // fades once it has gone quiet. One asked to stop has nothing to say.
+      const isFresh =
+        entry.state === 'exited' ||
+        (entry.state === 'running' &&
+          written !== null &&
+          Date.now() - written.getTime() < TROUBLE_LIFE_MS);
+      return {
+        ...entry,
+        trouble: isFresh ? troubleIn(await tailLog(entry.log, 40)) : null,
+        lastOutput: written?.toISOString() ?? null,
+      };
+    })
   );
 }
 
@@ -289,7 +310,8 @@ async function restart(
 
 function mark(entry: ProcessReport): string {
   if (entry.state === 'running') {
-    return entry.trouble ? chalk.red('● error  ') : chalk.green('● running');
+    // Running, whatever it wrote: an error in its output is shown beside it
+    return entry.trouble ? chalk.yellow('● running') : chalk.green('● running');
   }
   if (entry.state === 'exited') return chalk.red(`✗ exit ${entry.exitCode ?? '?'} `.padEnd(9));
   if (entry.state === 'stopped') return chalk.yellow('○ stopped');
@@ -338,7 +360,11 @@ async function status(
       console.log(
         `  ${mark(entry)}  ${entry.name.padEnd(width)}  ${whatRuns(entry).slice(0, routineWidth).padEnd(routineWidth)}  ` +
           chalk.gray(ago(entry.since).padEnd(8)) +
-          (entry.trouble ? chalk.red(entry.trouble.slice(0, 80)) : '')
+          (entry.trouble
+            ? (entry.state === 'exited' ? chalk.red : chalk.yellow)(
+                `${entry.state === 'exited' ? 'last said' : 'wrote'}: ${entry.trouble.slice(0, 80)}`
+              )
+            : '')
       );
     }
     return;
@@ -347,8 +373,11 @@ async function status(
   const width = Math.max(...results.map((entry) => entry.project.length), 0);
   for (const { project, processes } of results) {
     const running = processes.filter((entry) => entry.state === 'running').length;
+    const exited = processes
+      .filter((entry) => entry.state === 'exited')
+      .map((entry) => entry.name);
     const troubled = processes
-      .filter((entry) => entry.trouble || entry.state === 'exited')
+      .filter((entry) => entry.trouble && entry.state === 'running')
       .map((entry) => entry.name);
     const count = `${running}/${processes.length}`;
     console.log(
@@ -358,7 +387,8 @@ async function status(
           : running === processes.length
             ? chalk.green(count)
             : chalk.yellow(count)) +
-        (troubled.length > 0 ? chalk.red(`  error: ${troubled.join(', ')}`) : '')
+        (exited.length > 0 ? chalk.red(`  exited: ${exited.join(', ')}`) : '') +
+        (troubled.length > 0 ? chalk.yellow(`  errors in the output of: ${troubled.join(', ')}`) : '')
     );
   }
 }
@@ -475,7 +505,7 @@ export default function commandProcess(program: any): void {
     .description('what the processes are doing: of one project, or of all')
     .argument('[project]', "the project (default: the current folder's, else every project)")
     .option('--all', 'every project, one line each')
-    .option('--json', 'print it as JSON: state, pid, since, exit code, log file, trouble')
+    .option('--json', 'print it as JSON: state, pid, since, exit code, log file, last output, trouble')
     .option(...root)
     .action(guarded(status));
 

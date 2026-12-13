@@ -3538,6 +3538,8 @@ export default async function projects(program: any) {
             if (!panelRequest) break;
             const { renderPanel } = await import('./panel.tsx');
             await renderPanel(panelRequest);
+            // The dashboard takes the mouse back: the panel leaves it to the terminal
+            Deno.stdout.writeSync(encoder.encode('\x1b[?1000h\x1b[?1006h'));
             paintBackground(THEMES[readSettings().theme ?? themeName] ?? THEMES[themeName]);
           }
         } finally {
