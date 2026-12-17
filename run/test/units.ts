@@ -1,7 +1,7 @@
 import { assertEquals } from 'jsr:@std/assert';
 import { join } from 'node:path';
 import { devPaneOf, discoverProjects, processesOf } from '../lib/projects.tsx';
-import { planStart, profilesOf } from '../lib/start.ts';
+import { planStart, profilesOf } from '../lib/panes.ts';
 import { selectProcesses, troubleIn } from '../lib/process.ts';
 import { parseStatus, pendingOf, planSync } from '../lib/sync.ts';
 import { workspacesOf } from '../lib/mux.ts';
@@ -229,4 +229,43 @@ Deno.test('a dev routine is found in its named pane, or alone in its tab', () =>
   assertEquals(devPaneOf(routine, legacy), legacy[0]);
   assertEquals(devPaneOf(routine, [{ tab: 'db', name: 'a' }, { tab: 'db', name: 'b' }]), null);
   assertEquals(devPaneOf(routine, []), null);
+});
+
+Deno.test('pulseOf draws silence as dots and more output as taller marks', async () => {
+  const { pulseOf } = await import('../lib/panel.tsx');
+  assertEquals(pulseOf([0, 0, 0]), '···');
+  const drawn = pulseOf([1, 80, 5000, 9_000_000]);
+  assertEquals(drawn.length, 4);
+  assertEquals(drawn[0], '▁');
+  assertEquals(drawn[3], '█');
+  assertEquals([...drawn].every((mark, at) => at === 0 || mark >= drawn[at - 1]), true);
+});
+
+Deno.test('a process reads its checks, its restart rule and what it comes after', () => {
+  const found = processesOf(
+    [
+      {
+        path: '/p/api',
+        meta: {
+          name: 'api',
+          processes: {
+            server: {
+              routine: 'dev',
+              health: [{ http: 'http://localhost:3000/health' }, { port: 3000 }, { nonsense: 1 }],
+              restart: 'always',
+              after: ['console', 'db-server'],
+            },
+            console: { command: 'sh console.sh', health: { command: 'sh check.sh' }, restart: 'sometimes' },
+          },
+        },
+      },
+    ],
+    { path: '/p', routines: [] }
+  );
+  assertEquals(found[0].health, [{ http: 'http://localhost:3000/health' }, { port: 3000 }]);
+  assertEquals(found[0].restart, 'always');
+  // A key of the same file becomes that process's full name; another name is kept
+  assertEquals(found[0].after, ['api-console', 'db-server']);
+  assertEquals(found[1].health, [{ command: 'sh check.sh' }]);
+  assertEquals(found[1].restart, undefined);
 });

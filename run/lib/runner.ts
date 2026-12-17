@@ -44,7 +44,44 @@ export interface ProcessDef {
   profiles: string[];
   /** Whether `run process start` starts it when no process is named; false waits to be named */
   isAuto: boolean;
+  /**
+   * Whether the runner starts it again by itself when it has gone stale: after
+   * the machine slept, or when its output says it lost the cluster. Absent: as `isAuto`.
+   */
+  isRevived?: boolean;
+  /** How to tell that it works, beyond being there: every check must pass */
+  health?: HealthCheck[];
+  /**
+   * What the runner does when it ends by itself: `on-failure` (absent) starts
+   * it again when its exit code is not 0, `always` whatever the code, `no` never
+   */
+  restart?: RestartPolicy;
+  /** Names of the processes that must be up, and healthy, before it starts */
+  after?: string[];
 }
+
+/**
+ * One way to tell that a process works: a URL that answers below 500, a
+ * local port that accepts a connection, or a command that exits 0
+ */
+export interface HealthCheck {
+  http?: string;
+  port?: number;
+  command?: string;
+}
+
+/** What the runner does with a process that ended by itself */
+export type RestartPolicy = 'no' | 'on-failure' | 'always';
+
+/**
+ * What the checks of a running process say
+ *
+ * - `none`: it defines no check
+ * - `starting`: no check has passed yet, and it started less than two minutes ago
+ * - `healthy`: every check passed at the last look
+ * - `unhealthy`: a check failed three looks in a row
+ */
+export type Health = 'none' | 'starting' | 'healthy' | 'unhealthy';
 
 /**
  * What a process is doing
@@ -52,9 +89,10 @@ export interface ProcessDef {
  * - `running`: started and still there
  * - `exited`: it ended by itself, with `exitCode`
  * - `stopped`: it was asked to stop
+ * - `waiting`: asked to start, held until the processes it comes `after` are up
  * - `down`: not started since the supervisor began, or no supervisor
  */
-export type ProcessState = 'running' | 'exited' | 'stopped' | 'down';
+export type ProcessState = 'running' | 'exited' | 'stopped' | 'waiting' | 'down';
 
 /**
  * A process as the runner reports it
@@ -67,6 +105,12 @@ export interface ProcessStatus extends ProcessDef {
   exitCode: number | null;
   /** The file its output goes to */
   log: string;
+  /** What its checks say; absent from a runner older than the checks */
+  healthState?: Health;
+  /** The check that failed last, in a few words; null when none did */
+  healthNote?: string | null;
+  /** How many times in a row the runner started it again after it ended by itself */
+  restarts?: number;
 }
 
 interface Request {
@@ -241,7 +285,91 @@ export async function stopTree(pid: number, grace = 15000): Promise<void> {
 // THE SUPERVISOR
 ////////////////////////////////////////////////////////////////////////////////
 
+/** A sleep shorter than this does a watcher no harm */
+const SLEEP_MS = Number(Deno.env.get('RUN_SLEEP_MS')) || 2 * 60 * 1000;
+/** How often the supervisor looks at its clock */
+const BEAT_MS = 5000;
+/** At least this long between two restarts the runner decides by itself, per process */
+const REVIVE_GAP_MS = Number(Deno.env.get('RUN_REVIVE_GAP_MS')) || 5 * 60 * 1000;
+/** A process the runner restarted that ends sooner than this is tried again, a few times */
+const EARLY_MS = 60 * 1000;
+const RETRIES = 5;
+/** A process that ran this long before ending starts its count of restarts again */
+const SETTLED_MS = 5 * 60 * 1000;
+/** Every this many beats the checks are run: 15 seconds */
+const PROBE_BEATS = 3;
+/** A process that has never been healthy is `starting` this long, then `unhealthy` */
+const STARTING_MS = 2 * 60 * 1000;
+/** How long a process waits for the ones it comes after, then starts anyway */
+const AFTER_MS = 90 * 1000;
+
+/**
+ * Run one check of a process
+ *
+ * @returns null when it passes, else what failed in a few words
+ */
+async function probe(check: HealthCheck, cwd: string): Promise<string | null> {
+  try {
+    if (check.http) {
+      const response = await fetch(check.http, { signal: AbortSignal.timeout(4000), redirect: 'manual' });
+      await response.body?.cancel();
+      return response.status < 500 ? null : `${check.http} answered ${response.status}`;
+    }
+    if (check.port) {
+      const connection = await Promise.race([
+        Deno.connect({ hostname: '127.0.0.1', port: check.port }),
+        sleep(3000).then(() => null),
+      ]);
+      if (!connection) return `port ${check.port} did not answer`;
+      connection.close();
+      return null;
+    }
+    if (check.command) {
+      const [program, ...args] = check.command.trim().split(/\s+/);
+      const { success, code } = await new Deno.Command(program, {
+        args,
+        cwd,
+        stdin: 'null',
+        stdout: 'null',
+        stderr: 'null',
+        signal: AbortSignal.timeout(10000),
+      }).output();
+      return success ? null : `${check.command} exited with ${code}`;
+    }
+    return null;
+  } catch (error: any) {
+    const what = check.http ?? (check.port ? `port ${check.port}` : check.command);
+    return `${what}: ${String(error?.message ?? error).split('\n')[0].slice(0, 80)}`;
+  }
+}
+
+/**
+ * What a watcher writes when it has lost the cluster and will not get it back
+ * by itself: skaffold's dev loop ending, or the API not answering its port forwards
+ */
+const GAVE_UP = /task=DevLoop|subtask=-1.*exit status/;
+const NO_CLUSTER = /could not map pods to service|unable to connect to the server|connection refused.*:6443|i\/o timeout.*api\/v1/i;
+
+/** Whether the network answers: a name resolves */
+async function isOnline(): Promise<boolean> {
+  try {
+    return (await Deno.resolveDns('cloudflare.com', 'A')).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 interface Held extends ProcessStatus {
+  /** When the runner last restarted it by itself, as a time; 0 when never */
+  revivedAt: number;
+  /** How many times in a row it ended early after such a restart */
+  retries: number;
+  /** Lines of its output that said the cluster was gone, with their time */
+  lost: number[];
+  /** Looks in a row at which a check failed */
+  failures: number;
+  /** True once every check has passed since it started */
+  wasHealthy: boolean;
   child: Deno.ChildProcess | null;
   /** True while it is being stopped on request, so its end reads `stopped` */
   isStopping: boolean;
@@ -261,7 +389,10 @@ export async function supervise(project: string): Promise<void> {
   const entry = new URL('../bin/cmd.ts', import.meta.url).href;
 
   const report = (): ProcessStatus[] =>
-    [...held.values()].map(({ child: _child, isStopping: _isStopping, ...status }) => status);
+    [...held.values()].map(
+      ({ child: _child, isStopping: _isStopping, revivedAt: _at, retries, lost: _lost,
+        failures: _failures, wasHealthy: _wasHealthy, ...status }) => ({ ...status, restarts: retries })
+    );
 
   // One write at a time: the ends of two processes can ask at once
   let saving: Promise<void> = Promise.resolve();
@@ -321,7 +452,7 @@ export async function supervise(project: string): Promise<void> {
     if (name) await toAll(name, [line]);
   };
 
-  const start = async (def: ProcessDef) => {
+  const start = async (def: ProcessDef, revived = 0, retries = 0) => {
     const before = held.get(def.name);
     if (before?.state === 'running') return;
 
@@ -351,15 +482,23 @@ export async function supervise(project: string): Promise<void> {
       stderr: 'piped',
     }).spawn();
 
+    const startedAt = new Date().toISOString();
     const entryHeld: Held = {
       ...def,
       state: 'running',
       pid: child.pid,
-      since: new Date().toISOString(),
+      since: startedAt,
       exitCode: null,
       log,
       child,
       isStopping: false,
+      revivedAt: revived,
+      retries,
+      lost: [],
+      failures: 0,
+      wasHealthy: false,
+      healthState: def.health?.length ? 'starting' : 'none',
+      healthNote: null,
     };
     held.set(def.name, entryHeld);
 
@@ -377,6 +516,7 @@ export async function supervise(project: string): Promise<void> {
         const parts = (rest + decoder.decode(chunk, { stream: true })).split('\n');
         rest = parts.pop() ?? '';
         toAll(def.name, parts);
+        for (const line of parts) heard(entryHeld, line);
       }
       if (rest) toAll(def.name, [rest]);
     };
@@ -394,11 +534,209 @@ export async function supervise(project: string): Promise<void> {
       entryHeld.since = new Date().toISOString();
       await note(log, entryHeld.isStopping ? 'stopped' : `exited with code ${code}`, def.name);
       await save();
+      if (entryHeld.isStopping || isDown) return;
+      // What ended by itself is started again, later each time, a few times,
+      // then left for a person. One that ran a good while starts its count again.
+      const ran = Date.now() - Date.parse(startedAt);
+      const policy = def.restart ?? 'on-failure';
+      // Restarted by the runner and gone at once: the cluster was not back yet
+      const wasEarly = !!entryHeld.revivedAt && Date.now() - entryHeld.revivedAt < EARLY_MS;
+      if (!wasEarly && (policy === 'no' || (policy === 'on-failure' && code === 0))) return;
+      const tries = ran > SETTLED_MS ? 0 : entryHeld.retries;
+      if (tries >= RETRIES) {
+        await note(log, `it ended ${RETRIES} times in a row: left as it is`, def.name);
+        return;
+      }
+      const wait = (wasEarly ? 30_000 : 5_000) * 2 ** tries;
+      await note(log, `starting it again in ${wait / 1000} s (${tries + 1} of ${RETRIES})`, def.name);
+      setTimeout(() => {
+        if (held.get(def.name) === entryHeld && !isDown && !entryHeld.isStopping) {
+          start(def, wasEarly ? Date.now() : 0, tries + 1).then(save);
+        }
+      }, wait);
     });
   };
 
+  const isRevived = (def: ProcessDef) => def.isRevived ?? def.isAuto;
+
+  // The definition a held process was started from
+  const defOf = (entryHeld: Held): ProcessDef => {
+    const { child: _child, isStopping: _isStopping, revivedAt: _at, retries: _retries, lost: _lost,
+      failures: _failures, wasHealthy: _wasHealthy, state: _state, pid: _pid, since: _since,
+      exitCode: _code, log: _log, healthState: _health, healthNote: _note, restarts: _restarts,
+      ...def } = entryHeld;
+    return def;
+  };
+
+  // Run the checks of every running process, and act on one that fails
+  let isProbing = false;
+  const probeAll = async () => {
+    if (isProbing || isWaking || isDown) return;
+    isProbing = true;
+    let hasChanged = false;
+    try {
+      await Promise.all(
+        [...held.values()].map(async (entryHeld) => {
+          if (entryHeld.state !== 'running' || !entryHeld.health?.length) return;
+          const results = await Promise.all(
+            entryHeld.health.map((check) => probe(check, entryHeld.path))
+          );
+          if (held.get(entryHeld.name) !== entryHeld || entryHeld.state !== 'running') return;
+          const failed = results.find((result) => result !== null) ?? null;
+          const before = entryHeld.healthState;
+          if (!failed) {
+            entryHeld.failures = 0;
+            entryHeld.wasHealthy = true;
+            entryHeld.healthState = 'healthy';
+            entryHeld.healthNote = null;
+          } else {
+            entryHeld.healthNote = failed;
+            const isYoung = Date.now() - Date.parse(entryHeld.since ?? '') < STARTING_MS;
+            if (!entryHeld.wasHealthy && isYoung) {
+              entryHeld.healthState = 'starting';
+            } else if (++entryHeld.failures >= 3) {
+              entryHeld.healthState = 'unhealthy';
+            }
+          }
+          if (entryHeld.healthState === before) return;
+          hasChanged = true;
+          await note(
+            entryHeld.log,
+            entryHeld.healthState === 'unhealthy' ? `unhealthy: ${failed}` : entryHeld.healthState ?? '',
+            entryHeld.name
+          );
+          // Up and not working is what a restart is for, when it may be restarted
+          if (entryHeld.healthState === 'unhealthy' && isRevived(entryHeld)) {
+            revive(entryHeld.name, `its check failed: ${failed}`);
+          }
+        })
+      );
+    } finally {
+      isProbing = false;
+    }
+    if (hasChanged) await save();
+  };
+
+  // Start the processes asked for: those that come after others wait for them
+  const startAll = async (defs: ProcessDef[]) => {
+    const isReady = (name: string) => {
+      const other = held.get(name);
+      if (!other || other.state !== 'running') return false;
+      if (other.health?.length) return other.healthState === 'healthy';
+      return Date.now() - Date.parse(other.since ?? '') > 3000;
+    };
+    const waits = (def: ProcessDef) =>
+      (def.after ?? []).filter(
+        (name) => name !== def.name && (held.has(name) || defs.some((other) => other.name === name))
+      );
+    for (const def of defs.filter((entry) => waits(entry).length === 0)) await start(def);
+    for (const def of defs.filter((entry) => waits(entry).length > 0)) {
+      if (held.get(def.name)?.state === 'running') continue;
+      const log = logOf(project, def.name);
+      held.set(def.name, {
+        ...def, state: 'waiting', pid: null, since: new Date().toISOString(), exitCode: null, log,
+        child: null, isStopping: false, revivedAt: 0, retries: 0, lost: [], failures: 0,
+        wasHealthy: false, healthState: 'none', healthNote: `waiting for ${waits(def).join(', ')}`,
+      });
+      // Not awaited: the one who asked gets an answer now, the start comes later
+      (async () => {
+        const until = Date.now() + AFTER_MS;
+        while (Date.now() < until && !waits(def).every(isReady)) await sleep(1000);
+        const mine = held.get(def.name);
+        if (isDown || mine?.state !== 'waiting' || mine.isStopping) return;
+        if (!waits(def).every(isReady)) {
+          await note(log, `started without ${waits(def).filter((name) => !isReady(name)).join(', ')}: not ready after ${AFTER_MS / 1000} s`, def.name);
+        }
+        held.delete(def.name);
+        await start(def);
+        await save();
+      })();
+    }
+  };
+
+  // Stop then start a process the runner found stale, and say why in its log
+  const revive = async (name: string, why: string) => {
+    const entryHeld = held.get(name);
+    if (!entryHeld || entryHeld.state !== 'running' || entryHeld.isStopping) return;
+    if (Date.now() - entryHeld.revivedAt < REVIVE_GAP_MS) return;
+    const { log } = entryHeld;
+    const def = defOf(entryHeld);
+    await note(log, `restarting: ${why}`, name);
+    await stop(name);
+    await start(def, Date.now());
+    await save();
+  };
+
+  // A line of a process's output: does it say the cluster is gone?
+  const heard = (entryHeld: Held, line: string) => {
+    if (!isRevived(entryHeld) || entryHeld.state !== 'running') return;
+    const now = Date.now();
+    if (GAVE_UP.test(line)) {
+      revive(entryHeld.name, 'its dev loop ended');
+    } else if (NO_CLUSTER.test(line)) {
+      // Once is a pod being replaced; three times in five minutes is the cluster gone
+      entryHeld.lost = [...entryHeld.lost.filter((at) => now - at < 5 * 60 * 1000), now];
+      if (entryHeld.lost.length >= 3) {
+        entryHeld.lost = [];
+        revive(entryHeld.name, 'it lost the cluster');
+      }
+    }
+  };
+
+  // The machine slept when the clock moved much further than a beat. A
+  // watcher is still there after that, but its connection to the cluster is not.
+  let lastBeat = Date.now();
+  let isWaking = false;
+  let beats = 0;
+  const beat = setInterval(async () => {
+    const now = Date.now();
+    const gap = now - lastBeat;
+    lastBeat = now;
+    beats += 1;
+    // Every beat while something is starting or waited for, so that what
+    // comes after it does not wait longer than it must
+    const isSettling = [...held.values()].some(
+      (entryHeld) => entryHeld.state === 'waiting' || entryHeld.healthState === 'starting'
+    );
+    if (beats % PROBE_BEATS === 0 || isSettling) probeAll();
+    if (gap < SLEEP_MS || isWaking || isDown) return;
+    isWaking = true;
+    try {
+      // The network comes back a little after the screen does
+      for (let attempt = 0; attempt < 60 && !(await isOnline()); attempt++) await sleep(2000);
+      await sleep(5000);
+      const minutes = Math.round(gap / 60000);
+      const names = [...held.values()]
+        .filter((entryHeld) => entryHeld.state === 'running' && isRevived(entryHeld))
+        .sort((a, b) => Number(b.path.endsWith('/db')) - Number(a.path.endsWith('/db')))
+        .map((entryHeld) => entryHeld.name);
+      for (const name of names) {
+        // A restart for another reason a moment ago is not a reason to skip this one
+        const entryHeld = held.get(name);
+        if (entryHeld) entryHeld.revivedAt = 0;
+        await revive(name, `the machine slept ${minutes} min`);
+      }
+    } finally {
+      lastBeat = Date.now();
+      isWaking = false;
+    }
+  }, BEAT_MS);
+
   const stop = async (name: string) => {
     const entryHeld = held.get(name);
+    if (entryHeld?.state === 'waiting') {
+      // Not started yet: it no longer will be
+      entryHeld.isStopping = true;
+      entryHeld.state = 'stopped';
+      entryHeld.healthNote = null;
+      return;
+    }
+    if (entryHeld?.state === 'exited') {
+      // It may be about to be started again: asked to stop, it is not
+      entryHeld.isStopping = true;
+      entryHeld.state = 'stopped';
+      return;
+    }
     if (!entryHeld?.child || entryHeld.pid === null) return;
     entryHeld.isStopping = true;
     const { child } = entryHeld;
@@ -414,12 +752,12 @@ export async function supervise(project: string): Promise<void> {
   const handle = async (request: Request): Promise<Response> => {
     try {
       if (request.command === 'start') {
-        for (const def of request.defs ?? []) await start(def);
+        await startAll(request.defs ?? []);
       } else if (request.command === 'stop') {
         await Promise.all(named(request.names).map(stop));
       } else if (request.command === 'restart') {
         for (const name of named(request.names)) {
-          const def = held.get(name)!;
+          const def = defOf(held.get(name)!);
           await stop(name);
           await start(def);
         }
@@ -605,7 +943,9 @@ export async function readRunner(
     ...defs.map((def) => {
       const found = known.find((entry) => entry.name === def.name);
       // What runs is reported as it was started; the rest follows meta.json
-      return found ? { ...def, ...found, profiles: def.profiles, isAuto: def.isAuto } : blank(def);
+      return found
+        ? { ...def, ...found, profiles: def.profiles, isAuto: def.isAuto, isRevived: def.isRevived }
+        : blank(def);
     }),
     ...known.filter((entry) => !defs.some((def) => def.name === entry.name)),
   ];

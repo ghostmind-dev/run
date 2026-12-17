@@ -40,6 +40,7 @@
  * @module
  */
 
+import { registerPaneCommands } from './panes.ts';
 import { $ } from 'npm:zx@8.1.0';
 import {
   verifyIfMetaJsonExists,
@@ -1088,6 +1089,9 @@ function register(group: any, description: string): void {
         console.log(chalk.yellow('Rex server is not running'));
       }
     });
+
+  // The routines its panes name: started and reported from here
+  registerPaneCommands(group);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

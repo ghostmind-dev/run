@@ -143,7 +143,6 @@ When an Open builds a workspace whose panes name a routine, the dashboard lists 
 | up, down, `j`, `k`, wheel | Move. A click selects a row |
 | `enter` | Press the focused button. `1`, `2`, `3` press a button directly |
 | `space` | Mark a row. `A` marks every row in view |
-| `p` | Show the panes of an open project |
 | `v` | Pick a saved view. `[` and `]` step through them, `0` returns to all projects |
 | `t` | Pick a tag or a group: `enter` narrows the table to it, `o` opens all its closed projects |
 | `a` | Only open projects |
@@ -158,17 +157,11 @@ When an Open builds a workspace whose panes name a routine, the dashboard lists 
 | `?` | List every key |
 | `q` | Quit |
 
-### The panes of an open project
+### Inside a project: its processes
 
-`p` on an open project lists its tabs. Each line shows how many panes the tab has, how many name a routine, and how many are running something.
+`enter` or `d` on a project shows its processes, the same screen `run project` opens: each one's state and health, a pulse of what it wrote in the last 30 seconds, and its log. `s` start, `x` stop, `r` restart, `/` filter the log, `b` open the last address it printed, `c` copy, `enter` the whole log, `T` theme, `esc` back to the projects.
 
-- `enter` goes into a tab and lists its panes: the routine each one names, and what is running in it now (`idle`, a command, or an agent and its state).
-- `f` switches to one list of every pane, and back.
-- `s` starts the selected line: a pane's routine, or every pane of a tab. `S` starts every idle pane that names a routine.
-- `enter` on a pane lists the routines of the `meta.json` its tab comes from, and runs the one you pick.
-- `esc` goes back.
-
-Only an idle shell is ever typed into. A pane that is already running something is skipped.
+A process is defined in a `processes` block of `meta.json`, with optional `health` (a URL, a port or a command that says it works), `restart` (`on-failure` by default: a crash is restarted with a growing wait, five times) and `after` (the processes that must be up first).
 
 ## Other machines
 
@@ -273,7 +266,7 @@ up, starting the day's tools), from any folder. See [The global meta.json](#the-
 ### The global meta.json
 
 `run -g <command>` (`--global`) works with `~/.config/run/meta.json` instead of the current folder's, for
-every command: `run -g routine morning`, `run -g workspace init home`, `run -g project start`. Each machine has
+every command: `run -g routine morning`, `run -g workspace init home`, `run -g workspace start`. Each machine has
 its own. It is the same as `run -p ~/.config/run <command>`, so commands run in that folder. Without the
 flag the global file is never read, and a folder without a `meta.json` says so. The flag also goes after
 the command: `run routine -g morning`.
@@ -353,9 +346,13 @@ run projects [options]
 ```
 
 ```
-run project start [profile] [--dry-run]   start the routines of the current folder's project: one profile, or all;
+run project                               the processes of the current folder's project: what runs, the logs,
+                                          start and stop; the same application as run projects, in any terminal
+
+run workspace start [label] [profile] [--dry-run]
+                                          type the routines a workspace's panes name into them: one profile, or all;
                                           opens the tabs it lacks, types only into idle panes (what runs is left alone)
-run project status                        what each routine pane of the current folder's project is running
+run workspace status [label]              what each pane that names a routine is running
 ```
 
 ```
@@ -396,6 +393,27 @@ run upgrade [--check]               install the latest release the way run was i
 | A routine fails on `&&` or prints nothing | It needs a shell: move it to a script |
 | Routines did not start | They start only when a workspace is built with `--start` or with `y` in the dashboard, and only in panes created by that build |
 | A view lists nothing | Its rules are combined with *and*. Check the spelling with `run projects --list` |
+
+## For an agent: `run mcp`
+
+`run mcp` serves `run` to an agent over stdio, as an MCP server. Nothing listens on a port: the agent starts the command and talks to it over stdin and stdout, and it ends when the agent closes it.
+
+```bash
+claude mcp add run --scope user -- run mcp --root /Volumes/Projects
+# the `run` of another machine, through SSH
+claude mcp add run-m1 --scope user -- ssh m1 run mcp --root /Volumes/Projects
+```
+
+| Tool | Same as |
+| --- | --- |
+| `projects_list` | `run projects --json` |
+| `process_status` | `run process status [project] --json` |
+| `process_logs` | `run process logs <project> [process] --json` |
+| `process_start`, `process_stop`, `process_restart` | `run process start`, `stop`, `restart`, for one named project |
+| `routine_list`, `routine_run` | the `routines` of a folder's `meta.json`, and `run routine` there |
+| `sync` | `run sync --json` |
+
+Each tool runs the command it stands for and returns what it printed. The server also serves the skills below (the MCP skills extension, at `skill://run/SKILL.md` and `skill://processes/SKILL.md`), so an agent that has the server has the skills of the same version.
 
 ## Claude skill
 

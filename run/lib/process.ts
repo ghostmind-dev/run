@@ -245,9 +245,18 @@ async function startCommand(
     only?: string;
     dryRun?: boolean;
     all?: boolean;
+    everyProject?: boolean;
   }
 ): Promise<void> {
-  if (!options.all) {
+  // `--all` reads as "all of this project", and started every project on the
+  // machine once: it is refused, and the long name says what it does
+  if (options.all) {
+    throw new Error(
+      '--all is no longer taken here: without it, every automatic process of the project starts; ' +
+        'for every project on the machine, say --every-project'
+    );
+  }
+  if (!options.everyProject) {
     return await upOne(await findProject(rootOf(options), name), options);
   }
   const projects = (await discoverProjects(rootOf(options))).filter(
@@ -308,14 +317,29 @@ async function restart(
   for (const entry of wanted) console.log(`  ${chalk.green('↻')} ${entry.name}: ${whatRuns(entry)}`);
 }
 
+/** A process's state as one coloured word, as wide as the widest */
 function mark(entry: ProcessReport): string {
+  return markOf(entry) + ' '.repeat(Math.max(11 - plainLength(markOf(entry)), 0));
+}
+
+/** The length of a text without its colour codes */
+function plainLength(text: string): number {
+  // deno-lint-ignore no-control-regex
+  return text.replace(/\x1b\[[0-9;]*m/g, '').length;
+}
+
+function markOf(entry: ProcessReport): string {
   if (entry.state === 'running') {
     // Running, whatever it wrote: an error in its output is shown beside it
+    if (entry.healthState === 'unhealthy') return chalk.red('▲ unhealthy');
+    if (entry.healthState === 'starting') return chalk.yellow('◐ starting');
+    if (entry.healthState === 'healthy') return chalk.green('● healthy');
     return entry.trouble ? chalk.yellow('● running') : chalk.green('● running');
   }
-  if (entry.state === 'exited') return chalk.red(`✗ exit ${entry.exitCode ?? '?'} `.padEnd(9));
+  if (entry.state === 'waiting') return chalk.yellow('◌ waiting');
+  if (entry.state === 'exited') return chalk.red(`✗ exit ${entry.exitCode ?? '?'}`);
   if (entry.state === 'stopped') return chalk.yellow('○ stopped');
-  return chalk.gray('– down   ');
+  return chalk.gray('– down');
 }
 
 async function status(
@@ -360,6 +384,10 @@ async function status(
       console.log(
         `  ${mark(entry)}  ${entry.name.padEnd(width)}  ${whatRuns(entry).slice(0, routineWidth).padEnd(routineWidth)}  ` +
           chalk.gray(ago(entry.since).padEnd(8)) +
+          (entry.restarts ? chalk.yellow(`restarted ${entry.restarts}x  `) : '') +
+          (entry.healthNote && entry.healthState !== 'healthy'
+            ? chalk.yellow(`${entry.healthNote.slice(0, 80)}  `)
+            : '') +
           (entry.trouble
             ? (entry.state === 'exited' ? chalk.red : chalk.yellow)(
                 `${entry.state === 'exited' ? 'last said' : 'wrote'}: ${entry.trouble.slice(0, 80)}`
@@ -476,7 +504,8 @@ export default function commandProcess(program: any): void {
       'start the processes of a project in its runner; what already runs is left as it is'
     )
     .argument('[project]', "the project (default: the current folder's)")
-    .option('--all', 'every project that has processes')
+    .option('--every-project', 'every project that has processes, not only this one')
+    .option('--all', 'refused: it reads as all of this project; see --every-project')
     .option('--profile <name>', 'only the processes of this profile')
     .option('--only <processes>', 'only these processes, separated by commas')
     .option('--dry-run', 'show what would start without starting it')
