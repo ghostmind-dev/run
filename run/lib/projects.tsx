@@ -32,7 +32,7 @@ import {
   type MuxState,
   type MuxWorkspace,
 } from './mux.ts';
-import { readRunner, whatRuns, type ProcessDef } from './runner.ts';
+import { readRunner, whatRuns, type HealthCheck, type ProcessDef } from './runner.ts';
 
 ////////////////////////////////////////////////////////////////////////////////
 // TYPE DEFINITIONS
@@ -515,13 +515,39 @@ export function processesOf(
         typeof value?.command === 'string' || typeof value?.routine === 'string'
     );
     const app = meta?.name ?? path.split('/').pop();
+    const nameOf = (key: string) =>
+      path === project.path ? key : entries.length === 1 ? app : `${app}-${key}`;
+    // One check or a list of them; only the kinds the runner knows
+    const checksOf = (value: any): HealthCheck[] =>
+      (Array.isArray(value) ? value : value ? [value] : [])
+        .map((check: any): HealthCheck | null =>
+          typeof check?.http === 'string'
+            ? { http: check.http }
+            : Number.isInteger(check?.port)
+              ? { port: check.port }
+              : typeof check?.command === 'string'
+                ? { command: check.command }
+                : null
+        )
+        .filter((check: HealthCheck | null): check is HealthCheck => check !== null);
     return entries.map(([key, value]: [string, any]) => ({
-      name: path === project.path ? key : entries.length === 1 ? app : `${app}-${key}`,
+      name: nameOf(key),
       command: typeof value.command === 'string' ? value.command : null,
       routine: typeof value.command === 'string' ? null : value.routine,
       path,
       profiles: Array.isArray(value.profiles) ? value.profiles : [],
       isAuto: value.auto !== false,
+      ...(typeof value.revive === 'boolean' ? { isRevived: value.revive } : {}),
+      ...(checksOf(value.health).length > 0 ? { health: checksOf(value.health) } : {}),
+      ...(['no', 'on-failure', 'always'].includes(value.restart) ? { restart: value.restart } : {}),
+      // A key of the same file is that process; anything else is a full name
+      ...(Array.isArray(value.after) && value.after.length > 0
+        ? {
+            after: value.after.map((other: string) =>
+              entries.some(([sibling]) => sibling === other) ? nameOf(other) : other
+            ),
+          }
+        : {}),
     }));
   });
 
@@ -1443,7 +1469,6 @@ const KEYS: [string, string][] = [
   ['<?>', 'All keys'],
   ['<enter>', 'Press'],
   ['<space>', 'Mark'],
-  ['<p>', 'Panes'],
   ['<d>', 'Processes'],
   ['<v>', 'Views'],
   ['<t>', 'Tag/group'],
@@ -1555,6 +1580,8 @@ function isOwn(row: Row): boolean {
   );
 }
 
+export const KEY_COLUMN: number = KEY_WIDTH;
+
 export function fit(text: string, width: number): string {
   return text.slice(0, Math.max(width, 0)).padEnd(Math.max(width, 0));
 }
@@ -1617,6 +1644,105 @@ function actionsFor(targets: Row[], allRows: Row[]): Action[] {
   return actions;
 }
 
+/**
+ * Open the full-screen interface: the projects, and the processes of each
+ *
+ * `run projects` starts on the list of projects, `run project` on the
+ * processes of the project it is run in. Both are the same interface: from a
+ * project the list is one key away, and from the list a project's processes are.
+ *
+ * @param root - Folder whose sub-folders are the projects
+ * @param options - `theme`, `view` and `dryRun`, as the command takes them
+ * @param start - The project whose processes to open on; none opens on the list
+ */
+export async function openDashboard(
+  root: string,
+  options: { theme?: string; view?: string; dryRun?: boolean } = {},
+  start?: Project
+): Promise<void> {
+  const encoder = new TextEncoder();
+  // Alternate screen, so the dashboard leaves the terminal as it found
+  // it, plus mouse clicks and wheel turns reported as SGR sequences
+  Deno.stdout.writeSync(
+    encoder.encode('\x1b[?1049h\x1b[H\x1b[?1000h\x1b[?1006h')
+  );
+  const wanted = options.theme ?? readSettings().theme ?? DEFAULT_THEME;
+  const themeName = wanted in THEMES ? wanted : DEFAULT_THEME;
+  paintBackground(THEMES[themeName]);
+
+  const settings = readSettings();
+  const wantedView = options.view ?? settings.startView ?? null;
+  const startView =
+    wantedView && settings.views?.[wantedView] ? wantedView : null;
+
+  // Ink redraws by erasing every line and writing the frame again, and
+  // a terminal that paints between the two shows a blank flash. Every
+  // line here is as wide as the screen, so the frame can simply be
+  // written over the previous one: the erasing is taken out. The frame
+  // is also marked as one synchronized update for terminals that
+  // support it.
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: any, ...rest: any[]) =>
+    write(
+      typeof chunk === 'string'
+        ? `\x1b[?2026h${chunk.replaceAll('\x1b[2K', '')}\x1b[?2026l`
+        : chunk,
+      ...rest
+    )) as typeof process.stdout.write;
+
+  try {
+    // One interface, two screens: the projects, and the processes of one of
+    // them. Each asks for the other; `run project` starts on the second.
+    let panel: Project | null = start ?? null;
+    let select: string | null = null;
+      while (true) {
+      if (panel) {
+        const { renderPanel } = await import('./panel.tsx');
+        const outcome = await renderPanel(panel, readSettings().theme ?? themeName);
+        // The dashboard takes the mouse back: the panel leaves it to the terminal
+        Deno.stdout.writeSync(encoder.encode('\x1b[?1000h\x1b[?1006h'));
+        paintBackground(THEMES[readSettings().theme ?? themeName] ?? THEMES[themeName]);
+        select = panel.name;
+          panel = null;
+        if (outcome === 'reload') isRestartRequested = true;
+        if (outcome === 'quit' || outcome === 'reload') break;
+      }
+      panelRequest = null;
+      const app = render(
+        <Dashboard
+          root={root}
+          isDryRun={options.dryRun ?? false}
+          initialTheme={readSettings().theme ?? themeName}
+          initialView={startView}
+          initialSelect={select}
+        />,
+        { exitOnCtrlC: false }
+      );
+      await app.waitUntilExit();
+      if (!panelRequest) break;
+      panel = panelRequest;
+    }
+  } finally {
+    process.stdout.write = write;
+    Deno.stdout.writeSync(
+      encoder.encode('\x1b[?1006l\x1b[?1000l\x1b[?1049l')
+    );
+  }
+
+  // A restart runs the command again in a child, so code edited since
+  // this process started is picked up. This process only waits for it.
+  if (isRestartRequested) {
+    const entry = new URL('../bin/cmd.ts', import.meta.url).href;
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ['run', '-A', entry, ...Deno.args],
+      stdin: 'inherit',
+      stdout: 'inherit',
+      stderr: 'inherit',
+    }).spawn();
+    Deno.exit((await child.status).code);
+  }
+}
+
 /** Set when the person asks for a restart; read once the dashboard has left */
 let isRestartRequested = false;
 
@@ -1629,11 +1755,14 @@ function Dashboard({
   isDryRun,
   initialTheme,
   initialView,
+  initialSelect = null,
 }: {
   root: string;
   isDryRun: boolean;
   initialTheme: string;
   initialView: string | null;
+  /** The project to put the cursor on, coming back from its processes */
+  initialSelect?: string | null;
 }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
@@ -1992,6 +2121,17 @@ function Dashboard({
   const cursor = Math.min(selected, Math.max(rows.length - 1, 0));
   const current: Row | undefined = rows[cursor];
 
+  // Coming back from a project's processes: the cursor on that project
+  // The list fills and sorts itself for a few seconds: the cursor follows the
+  // project until the person presses a key
+  const pinned = useRef<string | null>(initialSelect);
+  useEffect(() => {
+    if (!pinned.current) return;
+    const at = rows.findIndex((row) => row.name === pinned.current && !row.remote);
+    if (at === -1) return;
+    setSelected(at);
+  }, [rows]);
+
   // Marked rows are the target when there are any; else the row under the cursor
   const markedRows = allRows.filter((row) => marked.includes(row.key));
   const targets = markedRows.length > 0 ? markedRows : current ? [current] : [];
@@ -2251,9 +2391,18 @@ function Dashboard({
     if (targets.length === 0) return;
     const { kind, label } = BUTTONS[index];
     const action = actions.find((candidate) => candidate.kind === kind);
-    // Open on one project that is already open shows its panes
+    // Open on one project that is already open goes inside it: its processes.
+    // The tabs and panes of its terminal are not shown here: the terminal shows them.
     if (!action && kind === 'open' && targets.length === 1 && targets[0].workspace) {
-      showPanes(targets[0]);
+      const inside = targets[0];
+      if (inside.remote) {
+        setMessage(`${inside.name} is on ${inside.machine}: open its processes there, with run project`);
+      } else if (inside.project?.processes.length) {
+        panelRequest = inside.project;
+        exit();
+      } else {
+        setMessage(`${inside.name} has no process: its meta.json has no "processes" block`);
+      }
       return;
     }
     if (!action) {
@@ -2365,6 +2514,8 @@ function Dashboard({
   };
 
   useInput((input, key) => {
+    // Not a wheel turn or a click: the person has taken the cursor
+    if (!input.includes('[<')) pinned.current = null;
     const mouse = input.match(/\[<(\d+);(\d+);(\d+)([Mm])/);
     if (mouse) {
       if (mouse[4] === 'M' && mode === 'browse') {
@@ -2487,6 +2638,18 @@ function Dashboard({
       return;
     }
 
+    if (viewing && input === 'd') {
+      // The other screen of the same project: its processes
+      if (viewing.remote) {
+        setMessage(`${viewing.name} is on ${viewing.machine}: open its processes there, with run project`);
+      } else if (!viewing.project?.processes.length) {
+        setMessage(`${viewing.name} has no process`);
+      } else {
+        panelRequest = viewing.project;
+        exit();
+      }
+      return;
+    }
     if (viewing) {
       const last = Math.max(paneItems.length - 1, 0);
       const at = Math.min(paneSelected, last);
@@ -2687,12 +2850,6 @@ function Dashboard({
           : [...keys, current.key]
       );
       setSelected(Math.min(cursor + 1, rows.length - 1));
-    } else if (input === 'p' && current) {
-      if (current.workspace) {
-        showPanes(current);
-      } else {
-        setMessage(`${current.name} is closed: it has no panes yet`);
-      }
     } else if (input === 'd' && current) {
       if (current.remote) {
         setMessage(`${current.name} is on ${current.machine}: open its processes there, with run project`);
@@ -2850,6 +3007,7 @@ function Dashboard({
           ['<enter>', tabOpen === null && !isFlat ? 'Its panes' : 'Routine'],
           ['<f>', isFlat ? 'By tab' : 'All panes'],
           ['<esc>', 'Back'],
+          ['<d>', 'Processes'],
           ['<s>', 'Start'],
           ['<S>', 'Start all'],
           ['<o>', 'Sort'],
@@ -3302,6 +3460,8 @@ function Dashboard({
           { text: 'Sort   ', color: theme.dim },
           { text: '<,> ', color: theme.key, bold: true },
           { text: 'Columns   ', color: theme.dim },
+          { text: '<d> ', color: theme.key, bold: true },
+          { text: 'Processes   ', color: theme.dim },
           { text: '<esc> ', color: theme.key, bold: true },
           { text: 'Back', color: theme.dim },
         ]
@@ -3491,76 +3651,7 @@ export default async function projects(program: any) {
           return;
         }
 
-        const encoder = new TextEncoder();
-        // Alternate screen, so the dashboard leaves the terminal as it found
-        // it, plus mouse clicks and wheel turns reported as SGR sequences
-        Deno.stdout.writeSync(
-          encoder.encode('\x1b[?1049h\x1b[H\x1b[?1000h\x1b[?1006h')
-        );
-        const wanted = options.theme ?? readSettings().theme ?? DEFAULT_THEME;
-        const themeName = wanted in THEMES ? wanted : DEFAULT_THEME;
-        paintBackground(THEMES[themeName]);
-
-        const settings = readSettings();
-        const wantedView = options.view ?? settings.startView ?? null;
-        const startView =
-          wantedView && settings.views?.[wantedView] ? wantedView : null;
-
-        // Ink redraws by erasing every line and writing the frame again, and
-        // a terminal that paints between the two shows a blank flash. Every
-        // line here is as wide as the screen, so the frame can simply be
-        // written over the previous one: the erasing is taken out. The frame
-        // is also marked as one synchronized update for terminals that
-        // support it.
-        const write = process.stdout.write.bind(process.stdout);
-        process.stdout.write = ((chunk: any, ...rest: any[]) =>
-          write(
-            typeof chunk === 'string'
-              ? `\x1b[?2026h${chunk.replaceAll('\x1b[2K', '')}\x1b[?2026l`
-              : chunk,
-            ...rest
-          )) as typeof process.stdout.write;
-
-        try {
-          // The dashboard, and the processes panel each time it is asked for
-          while (true) {
-            panelRequest = null;
-            const app = render(
-              <Dashboard
-                root={root}
-                isDryRun={options.dryRun ?? false}
-                initialTheme={readSettings().theme ?? themeName}
-                initialView={startView}
-              />,
-              { exitOnCtrlC: false }
-            );
-            await app.waitUntilExit();
-            if (!panelRequest) break;
-            const { renderPanel } = await import('./panel.tsx');
-            await renderPanel(panelRequest);
-            // The dashboard takes the mouse back: the panel leaves it to the terminal
-            Deno.stdout.writeSync(encoder.encode('\x1b[?1000h\x1b[?1006h'));
-            paintBackground(THEMES[readSettings().theme ?? themeName] ?? THEMES[themeName]);
-          }
-        } finally {
-          process.stdout.write = write;
-          Deno.stdout.writeSync(
-            encoder.encode('\x1b[?1006l\x1b[?1000l\x1b[?1049l')
-          );
-        }
-
-        // A restart runs the command again in a child, so code edited since
-        // this process started is picked up. This process only waits for it.
-        if (isRestartRequested) {
-          const entry = new URL('../bin/cmd.ts', import.meta.url).href;
-          const child = new Deno.Command(Deno.execPath(), {
-            args: ['run', '-A', entry, ...Deno.args],
-            stdin: 'inherit',
-            stdout: 'inherit',
-            stderr: 'inherit',
-          }).spawn();
-          Deno.exit((await child.status).code);
-        }
+        await openDashboard(root, options);
       }
     );
 }

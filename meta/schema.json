@@ -89,19 +89,98 @@
           },
           "profiles": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "description": "The profiles the process is part of: sets of processes started together ('run process start --profile web'). Names without spaces."
           },
           "auto": {
             "type": "boolean",
             "description": "Whether 'run process start' starts it when no process is named. Default true. false is for a process that needs a person or a device: it starts only when named ('run process start --only <name>')."
           },
+          "revive": {
+            "type": "boolean",
+            "description": "Whether the runner starts the process again by itself when it has gone stale: after the machine slept more than two minutes, or when its output says it lost the cluster (skaffold's dev loop ending, the cluster's API not answering). Default: as 'auto', so the servers are revived and what needs a person or a device is not."
+          },
           "description": {
             "type": "string",
             "description": "What the process is, for a person or an agent reading the file."
+          },
+          "health": {
+            "description": "How the runner tells that the process works, beyond being there. One check, or a list: every one must pass. Checked every 15 seconds. 'starting' until one look passes (two minutes at most), 'unhealthy' after three failed looks in a row; an unhealthy process is restarted when 'revive' allows it.",
+            "oneOf": [
+              {
+                "type": "object",
+                "description": "One way to tell that the process works: exactly one of http, port, command.",
+                "properties": {
+                  "http": {
+                    "type": "string",
+                    "description": "A URL the runner fetches; an answer below 500 passes."
+                  },
+                  "port": {
+                    "type": "integer",
+                    "description": "A port of this machine that must accept a connection."
+                  },
+                  "command": {
+                    "type": "string",
+                    "description": "A command run in the app's folder, split on spaces (no shell); exit code 0 passes."
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "One way to tell that the process works: exactly one of http, port, command.",
+                  "properties": {
+                    "http": {
+                      "type": "string",
+                      "description": "A URL the runner fetches; an answer below 500 passes."
+                    },
+                    "port": {
+                      "type": "integer",
+                      "description": "A port of this machine that must accept a connection."
+                    },
+                    "command": {
+                      "type": "string",
+                      "description": "A command run in the app's folder, split on spaces (no shell); exit code 0 passes."
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            ]
+          },
+          "restart": {
+            "type": "string",
+            "enum": [
+              "no",
+              "on-failure",
+              "always"
+            ],
+            "description": "What the runner does when the process ends by itself. 'on-failure' (the default) starts it again when its exit code is not 0; 'always' whatever the code; 'no' never. It waits 5 s, then twice as long each time, and gives up after 5 ends in a row. A process asked to stop is never started again."
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The processes that must be up before this one starts: keys of this file, or full names of processes of the project (for example 'db-server'). One with a health check must be healthy; one without must have run 3 seconds. After 90 seconds it starts anyway."
           }
         },
-        "anyOf": [{ "required": ["command"] }, { "required": ["routine"] }],
+        "anyOf": [
+          {
+            "required": [
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "routine"
+            ]
+          }
+        ],
         "additionalProperties": false
       }
     },
@@ -134,7 +213,16 @@
               },
               "color": {
                 "type": "string",
-                "enum": ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"],
+                "enum": [
+                  "red",
+                  "orange",
+                  "yellow",
+                  "green",
+                  "teal",
+                  "blue",
+                  "purple",
+                  "pink"
+                ],
                 "description": "The project's colour, for a tool that shows one beside the session (a sessions sidebar). run itself paints nothing. Set on the project's own meta.json."
               },
               "env": {

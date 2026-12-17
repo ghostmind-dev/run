@@ -21,8 +21,10 @@ import { ago, readProcesses, selectProcesses, type ProcessReport } from './proce
 import {
   DEFAULT_THEME,
   fit,
+  KEY_COLUMN,
   paintBackground,
   readSettings,
+  saveSettings,
   THEMES,
   type Project,
   type Theme,
@@ -159,26 +161,64 @@ function pieces(line: string, width: number, theme: Theme): Piece[] {
 // PANEL
 ////////////////////////////////////////////////////////////////////////////////
 
+/** After this long without a line, a running process reads as quiet */
+const QUIET_MS = 5 * 60 * 1000;
+/** The pulse: how much each process wrote in each of the last slices of time */
+const PULSE_SLICES = 10;
+const PULSE_SLICE_MS = 3000;
+const PULSE_MARKS = ' ▁▂▃▄▅▆▇█';
+
+/**
+ * Draw what a process wrote lately as one mark per slice of time
+ *
+ * @param bytes - The bytes written in each slice, oldest first
+ * @returns The marks, a low one for a few bytes and a full one for a screenful
+ */
+export function pulseOf(bytes: number[]): string {
+  return bytes
+    .map((count) =>
+      count <= 0 ? '·' : PULSE_MARKS[Math.min(Math.ceil(Math.log2(count + 1) / 1.5), 8)]
+    )
+    .join('');
+}
+
 /** How a process reads in the list: its mark, its word, its colour */
 function shown(entry: ProcessReport, theme: Theme): { mark: string; word: string; color?: string } {
   if (entry.state === 'running') {
     // Running either way: an error it wrote lately marks it, it does not make it down
+    // Up is not the same as alive: a process silent for a while says so,
+    // because a watcher that lost its cluster keeps running and says nothing
+    const quiet = entry.lastOutput ? Date.now() - new Date(entry.lastOutput).getTime() : 0;
+    const word = quiet > QUIET_MS ? `quiet ${ago(entry.lastOutput).split(' ')[0]}` : ago(entry.since);
+    // Its checks say more than its output does
+    if (entry.healthState === 'unhealthy') return { mark: '▲', word: 'unhealthy', color: theme.danger };
+    if (entry.healthState === 'starting') return { mark: '◐', word: 'starting', color: theme.marked };
+    if (entry.healthState === 'healthy') {
+      return { mark: '◆', word: entry.trouble ? `${ago(entry.since)} !` : ago(entry.since), color: theme.open };
+    }
     return entry.trouble
-      ? { mark: '●', word: `${ago(entry.since)} !`, color: theme.marked }
-      : { mark: '●', word: ago(entry.since), color: theme.open };
+      ? { mark: '●', word: `${word} !`, color: theme.marked }
+      : { mark: '●', word, color: quiet > QUIET_MS ? theme.label : theme.open };
   }
   if (entry.state === 'exited') {
     return { mark: '✗', word: `exit ${entry.exitCode ?? '?'}`, color: theme.danger };
   }
   if (entry.state === 'stopped') return { mark: '○', word: 'stopped', color: theme.label };
+  if (entry.state === 'waiting') return { mark: '◌', word: 'waiting', color: theme.marked };
   return { mark: '–', word: 'down', color: theme.dim };
 }
 
 // A log to open in the pager: the panel leaves, the pager shows, the panel comes back
 let pagerRequest: { path: string; selected: number } | null = null;
 
-// Asked with R: leave, then start again from the code on disk
-let isReloadRequested = false;
+/**
+ * How the panel was left: `back` to the projects, `reload` to start again
+ * from the code on disk, `quit`
+ */
+export type PanelOutcome = 'back' | 'reload' | 'quit';
+let outcome: PanelOutcome = 'quit';
+// The theme in force, for the screen to be repainted with after the pager
+let currentTheme = DEFAULT_THEME;
 
 /** Put a text on the clipboard: `pbcopy` on a Mac, else the terminal's own (OSC 52) */
 async function copyText(text: string): Promise<void> {
@@ -199,15 +239,18 @@ async function copyText(text: string): Promise<void> {
 
 function Panel({
   project,
-  theme,
+  initialTheme,
   initialSelected = 0,
 }: {
   project: Project;
-  theme: Theme;
+  initialTheme: string;
   initialSelected?: number;
 }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
+  // T steps to the next theme, as in the projects list, and it is remembered
+  const [themeName, setThemeName] = useState(initialTheme);
+  const theme = THEMES[themeName] ?? THEMES[DEFAULT_THEME];
   const [size, setSize] = useState({
     columns: stdout.columns || 100,
     rows: stdout.rows || 30,
@@ -224,6 +267,14 @@ function Panel({
   const [isPaused, setIsPaused] = useState(false);
   const [isWheelOn, setIsWheelOn] = useState(false);
   const [isWide, setIsWide] = useState(false);
+  // What each process wrote in each slice of time since the panel opened,
+  // measured on its log file: the list shows it as a pulse
+  const [pulse, setPulse] = useState<Record<string, number[]>>({});
+  const sizes = useRef<Record<string, number>>({});
+  const sliceAt = useRef(Date.now());
+  // Only the lines that hold this text are shown; null while none is asked
+  const [filter, setFilter] = useState<string | null>(null);
+  const [isTyping, setIsTyping] = useState(false);
   const isHeld = useRef(false);
   const isBusy = useRef(false);
   const selectedRef = useRef(initialSelected);
@@ -232,12 +283,36 @@ function Panel({
   backRef.current = back;
   isHeld.current = isPaused || back > 0;
 
-  // One line is left free: a frame as tall as the screen makes it scroll
-  const height = Math.max(size.rows - 4, 3);
+  // The header, the frame and the two lines under it take twelve rows; one
+  // is left free, because a frame as tall as the screen makes it scroll
+  const height = Math.max(size.rows - 13, 3);
 
   const refresh = async () => {
     const now = await readProcesses(project);
     setProcesses(now);
+    // The pulse: how much each log grew since the last look
+    const grown: Record<string, number> = {};
+    await Promise.all(
+      now.map(async (entry) => {
+        const size = await Deno.stat(entry.log).then((info) => info.size, () => 0);
+        const before = sizes.current[entry.name];
+        // A log that shrank was rotated: what it holds now is all new
+        grown[entry.name] = before === undefined ? 0 : size >= before ? size - before : size;
+        sizes.current[entry.name] = size;
+      })
+    );
+    const isNewSlice = Date.now() - sliceAt.current >= PULSE_SLICE_MS;
+    if (isNewSlice) sliceAt.current = Date.now();
+    setPulse((old) => {
+      const next: Record<string, number[]> = {};
+      for (const entry of now) {
+        const had = old[entry.name] ?? new Array(PULSE_SLICES).fill(0);
+        const kept = isNewSlice ? [...had.slice(1), 0] : [...had];
+        kept[kept.length - 1] += grown[entry.name] ?? 0;
+        next[entry.name] = kept;
+      }
+      return next;
+    });
     // The first row is all of them together; the processes come after it
     const at = Math.min(selectedRef.current, now.length);
     if (isHeld.current) return;
@@ -277,12 +352,28 @@ function Panel({
     isBusy.current = false;
   };
 
+  // The lines on show: all of them, or those that hold the filter's text
+  const wanted = (filter ?? '').toLowerCase();
+  const kept = wanted
+    ? lines.filter((line) =>
+        // deno-lint-ignore no-control-regex
+        line.replace(/\x1b\[[0-9;]*m/g, '').toLowerCase().includes(wanted)
+      )
+    : lines;
+  // The last address the selection printed: a dev server says where it listens
+  let address: string | null = null;
+  for (let at = lines.length - 1; at >= 0 && at >= lines.length - 500 && !address; at--) {
+    // deno-lint-ignore no-control-regex
+    const found = lines[at].replace(/\x1b\[[0-9;]*m/g, '').match(/https?:\/\/[^\s"'<>)\]]+/g);
+    if (found) address = found[found.length - 1].replace(/[.,;:]+$/, '');
+  }
+
   const move = (to: number) => {
     setSelected(Math.min(Math.max(to, 0), processes.length));
     setBack(0);
   };
   const scroll = (by: number) =>
-    setBack(Math.min(Math.max(backRef.current + by, 0), Math.max(lines.length - height, 0)));
+    setBack(Math.min(Math.max(backRef.current + by, 0), Math.max(kept.length - height, 0)));
 
   useInput((input, key) => {
     // The wheel, when the terminal reports the mouse: it scrolls the log
@@ -292,7 +383,46 @@ function Panel({
       if (mouse[1] === '65') scroll(-3);
       return;
     }
-    if (input === 'q' || key.escape || (key.ctrl && input === 'c')) {
+    if (isTyping) {
+      // Every key is text for the filter until enter or esc
+      if (key.return) {
+        setIsTyping(false);
+        if (!filter) setFilter(null);
+      } else if (key.escape) {
+        setIsTyping(false);
+        setFilter(null);
+      } else if (key.backspace || key.delete) {
+        setFilter((filter ?? '').slice(0, -1));
+      } else if (input && !key.ctrl && !key.meta) {
+        setFilter((filter ?? '') + input);
+      }
+      setBack(0);
+      return;
+    }
+    if (input === '/') {
+      setIsTyping(true);
+      setFilter(filter ?? '');
+    } else if (key.escape && filter !== null) {
+      // The first esc drops the filter; the next one leaves
+      setFilter(null);
+      setBack(0);
+    } else if (input === 'b') {
+      // The last address the selection printed, opened in the browser
+      if (!address) {
+        setMessage(`${isAll ? 'no process' : current?.name} printed no address`);
+      } else {
+        new Deno.Command('open', { args: [address], stdout: 'null', stderr: 'null' })
+          .output()
+          .then(
+            () => setMessage(`opened ${address}`),
+            () => setMessage(`could not open ${address}`)
+          );
+      }
+    } else if (input === 'q' || (key.ctrl && input === 'c')) {
+      outcome = 'quit';
+      exit();
+    } else if (key.escape || key.backspace || key.leftArrow || input === 'h') {
+      outcome = 'back';
       exit();
     } else if (key.upArrow || input === 'k') {
       move(cursor - 1);
@@ -305,9 +435,18 @@ function Panel({
     } else if (input === 'f') {
       setBack(0);
       setIsPaused(false);
+    } else if (input === 'T') {
+      const all = Object.keys(THEMES);
+      const next = all[(all.indexOf(themeName) + 1) % all.length];
+      paintBackground(THEMES[next]);
+      setThemeName(next);
+      saveSettings({ theme: next });
+      currentTheme = next;
+      setMessage(`theme: ${next}`);
     } else if (input === 'R') {
-      isReloadRequested = true;
+      outcome = 'reload';
       exit();
+
     } else if (input === 'c') {
       // What is on screen, as plain text: for a browser, an issue, an agent
       // deno-lint-ignore no-control-regex
@@ -322,7 +461,7 @@ function Panel({
         selected: cursor,
       };
       exit();
-    } else if (input === ' ' || input === 'p') {
+    } else if (input === ' ') {
       setIsPaused(!isPaused);
     } else if (input === 'w') {
       setIsWide(!isWide);
@@ -357,30 +496,154 @@ function Panel({
   });
 
   const width = size.columns;
+  const inner = Math.max(width - 2, 10);
   const nameWidth = Math.max(...processes.map((entry) => entry.name.length), 8);
-  // Wide: the log alone, over the whole width, for reading and copying
-  const left = isWide ? 0 : Math.min(nameWidth + 13, Math.max(Math.floor(width / 2), 16));
-  const right = isWide ? width : Math.max(width - left - 1, 1);
+  // Wide: the log alone, over the whole frame, for reading and copying
+  // The pulse is drawn when the screen has room for it beside the log
+  const hasPulse = inner >= nameWidth + 13 + PULSE_SLICES + 1 + 50;
+  const left = isWide
+    ? 0
+    : Math.min(nameWidth + 15 + (hasPulse ? PULSE_SLICES + 1 : 0), Math.max(Math.floor(inner / 2), 16));
+  const right = isWide ? inner : Math.max(inner - left - 1, 1);
   const running = processes.filter((entry) => entry.state === 'running').length;
-  const end = lines.length - back;
-  const visible = lines.slice(Math.max(end - height, 0), end);
+  const exited = processes.filter((entry) => entry.state === 'exited').length;
+  const troubled = processes.filter((entry) => entry.state === 'running' && entry.trouble).length;
+  const unhealthy = processes.filter(
+    (entry) => entry.state === 'running' && entry.healthState === 'unhealthy'
+  ).length;
+  const checked = processes.filter(
+    (entry) => entry.state === 'running' && entry.healthState && entry.healthState !== 'none'
+  ).length;
+  const healthy = processes.filter(
+    (entry) => entry.state === 'running' && entry.healthState === 'healthy'
+  ).length;
+  const end = kept.length - back;
+  const visible = kept.slice(Math.max(end - height, 0), end);
 
-  const title = ` ${project.name} · processes`;
-  const count = `${running}/${processes.length} running `;
-  const hints =
-    ' ↑↓ select  s start  x stop  r restart  a/X all  u/d scroll  space pause  c copy  enter open log  w wide  f follow  R reload  q back';
+  // The same header as the projects screen: the facts on the left, the keys
+  // on the right, four lines of them
+  const info: [string, string, string?][] = [
+    ['Project', `${project.name}  ${project.path}`],
+    [
+      'Processes',
+      `${processes.length} (${running} running` +
+        (checked > 0 ? `, ${healthy} of ${checked} healthy` : '') +
+        (exited > 0 ? `, ${exited} exited` : '') +
+        (troubled > 0 ? `, ${troubled} with errors in its output` : '') +
+        ')',
+      exited > 0 || unhealthy > 0 ? theme.danger : troubled > 0 ? theme.marked : undefined,
+    ],
+    [
+      'Showing',
+      isAll
+        ? 'all, in the order the lines came'
+        : current
+          ? `${current.name}: ${whatRuns(current)}` +
+            (current.state === 'running' ? ` · up ${ago(current.since)}` : '') +
+            (current.restarts ? ` · restarted ${current.restarts}x` : '')
+          : '',
+    ],
+    [
+      'Log',
+      filter !== null
+        ? `/${filter}${isTyping ? '▏' : ''}  ${kept.length} of ${lines.length} lines` +
+          (isTyping ? '' : '  (esc clears)')
+        : back > 0
+        ? `scrolled back ${back} lines, standing still`
+        : isPaused
+          ? 'paused'
+          : current?.lastOutput && current.state === 'running'
+            ? `following, last line ${ago(current.lastOutput)} ago`
+            : 'following',
+      filter !== null || back > 0 || isPaused ? theme.marked : undefined,
+    ],
+  ];
+  const keys: [string, string][] = [
+    ['<enter>', 'Whole log'],
+    ['<s>', 'Start'],
+    ['<x>', 'Stop'],
+    ['<r>', 'Restart'],
+    ['<a>', 'Start all'],
+    ['<X>', 'Stop all'],
+    ['<space>', 'Pause'],
+    ['<c>', 'Copy'],
+    ['</>', 'Filter'],
+    ['<b>', 'Browser'],
+    ['<u d>', 'Scroll'],
+    ['<f>', 'Follow'],
+    ['<w>', 'Wide'],
+    ['<m>', 'Wheel'],
+    ['<T>', 'Theme'],
+    ['<esc>', 'Projects'],
+    ['<R>', 'Reload'],
+    ['<q>', 'Quit'],
+  ];
+  const isNarrow = width < 70;
+  const infoWidth = isNarrow ? width - 1 : Math.min(54, Math.max(width - 44, 20));
+  const hintWidth = KEY_COLUMN + 12;
+  const hintColumns = isNarrow ? 0 : Math.max(Math.floor((width - infoWidth - 1) / hintWidth), 1);
+
+  const title = ` ${project.name} processes[${processes.length}] `;
+  const dashes = Math.max(inner - title.length, 0);
+  const status =
+    message ||
+    (current?.healthNote && current.healthState !== 'healthy' && current.state !== 'stopped'
+      ? `${current.name}: ${current.healthNote}`
+      : current?.trouble
+        ? `${current.name} ${current.state === 'exited' ? 'last said' : 'is running, and wrote'}: ${current.trouble}`
+        : '');
+
+  // Every line is as wide as the screen and carries the background
+  const Line = ({ children, used }: { children?: React.ReactNode; used: number }) => (
+    <Text backgroundColor={theme.background}>
+      {children}
+      {' '.repeat(Math.max(width - used, 0))}
+    </Text>
+  );
+  const Key = ({ name, what }: { name: string; what: string }) => (
+    <>
+      <Text color={theme.key} bold>
+        {name + ' '}
+      </Text>
+      <Text color={theme.dim}>{what + '   '}</Text>
+    </>
+  );
+  const bar: [string, string][] = isAll
+    ? [['<a>', 'Start all'], ['<X>', 'Stop all'], ['<enter>', 'Whole log'], ['<esc>', 'Projects']]
+    : [['<s>', 'Start'], ['<x>', 'Stop'], ['<r>', 'Restart'], ['<enter>', 'Whole log'], ['<esc>', 'Projects']];
+  const barName = ` ${isAll ? 'all' : (current?.name ?? '')}  `;
+  const barUsed = barName.length + bar.reduce((sum, [name, what]) => sum + name.length + what.length + 4, 0);
 
   return (
     <Box flexDirection="column">
-      <Text backgroundColor={theme.background}>
+      <Line used={0} />
+      {info.map(([name, value, color], index) => {
+        const shownKeys = keys.slice(0, hintColumns * 4).filter((_key, at) => at % 4 === index);
+        return (
+          <Line key={name} used={infoWidth + shownKeys.length * hintWidth}>
+            <Text color={theme.label}>{' ' + (name + ':').padEnd(12)}</Text>
+            <Text color={color ?? theme.text} bold>
+              {fitWide(value, infoWidth - 13)}
+            </Text>
+            {shownKeys.map(([keyName, what]) => (
+              <Text key={keyName}>
+                <Text color={theme.key} bold>
+                  {'  ' + keyName.padEnd(KEY_COLUMN - 2)}
+                </Text>
+                <Text color={theme.dim}>{what.padEnd(12)}</Text>
+              </Text>
+            ))}
+          </Line>
+        );
+      })}
+      <Line used={0} />
+      <Line used={inner + 2}>
+        <Text color={theme.accent}>{'┌' + '─'.repeat(Math.floor(dashes / 2))}</Text>
         <Text color={theme.title} bold>
-          {title}
+          {title.slice(0, inner)}
         </Text>
-        <Text color={theme.dim}>
-          {fit('', Math.max(width - title.length - count.length, 0))}
-          {count}
-        </Text>
-      </Text>
+        <Text color={theme.accent}>{'─'.repeat(Math.ceil(dashes / 2)) + '┐'}</Text>
+      </Line>
       {Array.from({ length: height }, (_unused, index) => {
         const entry = index === 0 ? undefined : processes[index - 1];
         const look = entry ? shown(entry, theme) : null;
@@ -392,22 +655,32 @@ function Panel({
         const fromAt = processes.findIndex((known) => known.name === from);
         const nameColumn = Math.min(nameWidth, Math.max(right - 12, 0));
         return (
-          <Text key={index} backgroundColor={theme.background}>
+          <Line key={index} used={inner + 2}>
+            <Text color={theme.accent}>│</Text>
             {!isWide && (
-            <Text
-              color={isAt ? theme.title : index === 0 ? theme.label : look?.color}
-              bold={isAt}
-              inverse={isAt}
-            >
-              {fit(
-                entry
-                  ? ` ${look!.mark} ${entry.name.padEnd(nameWidth)} ${look!.word}`
-                  : index === 0
-                    ? ` ≡ ${'all'.padEnd(nameWidth)} ${processes.length === 0 ? 'no process' : 'together'}`
-                    : '',
-                left
-              )}
-            </Text>
+              <Text
+                color={isAt ? theme.selectionText : index === 0 ? theme.label : look?.color}
+                backgroundColor={isAt ? theme.accent : undefined}
+                bold={isAt}
+              >
+                {fit(
+                  entry
+                    ? ` ${look!.mark} ${entry.name.padEnd(nameWidth)} ` +
+                      (hasPulse
+                        ? (entry.state === 'running'
+                            ? pulseOf(pulse[entry.name] ?? [])
+                            : ''
+                          ).padEnd(PULSE_SLICES) + ' '
+                        : '') +
+                      look!.word
+                    : index === 0
+                      ? ` ≡ ${'all'.padEnd(nameWidth)} ` +
+                        (hasPulse ? 'pulse'.padEnd(PULSE_SLICES + 1) : '') +
+                        (processes.length === 0 ? 'no process' : 'together')
+                      : '',
+                  left
+                )}
+              </Text>
             )}
             {!isWide && <Text color={theme.accent}>│</Text>}
             {isAll && nameColumn > 0 && (
@@ -429,23 +702,31 @@ function Panel({
                 {piece.text}
               </Text>
             ))}
-          </Text>
+            <Text color={theme.accent}>│</Text>
+          </Line>
         );
       })}
-      <Text backgroundColor={theme.background} color={theme.label}>
-        {fitWide(
-          ` ${message || (current?.trouble ? `${current.name} ${current.state === 'exited' ? 'last said' : 'is running, and wrote'}: ${current.trouble}` : (current ? `${whatRuns(current)}${current.lastOutput && current.state === 'running' ? ` · last line ${ago(current.lastOutput)} ago` : ''} · ${current.path}` : isAll ? 'every process, in the order the lines came' : ''))}` +
-            (back > 0
-              ? `   (scrolled back ${back} lines, standing still: f follows)`
-              : isPaused
-                ? '   (paused: f follows)'
-                : ''),
-          width
+      <Line used={inner + 2}>
+        <Text color={theme.accent}>{'└' + '─'.repeat(inner) + '┘'}</Text>
+      </Line>
+      <Line used={0} />
+      <Line used={Math.min(barUsed, width)}>
+        {barUsed <= width && (
+          <>
+            <Text color={theme.label} bold>
+              {barName}
+            </Text>
+            {bar.map(([name, what]) => (
+              <Key key={name} name={name} what={what} />
+            ))}
+          </>
         )}
-      </Text>
-      <Text backgroundColor={theme.background} color={theme.dim}>
-        {fit(hints, width)}
-      </Text>
+      </Line>
+      <Line used={width}>
+        <Text color={current?.state === 'exited' || current?.healthState === 'unhealthy' ? theme.danger : theme.marked}>
+          {fitWide(status ? ` ${status}` : '', width)}
+        </Text>
+      </Line>
     </Box>
   );
 }
@@ -459,20 +740,20 @@ function Panel({
  *
  * @param project - The project whose processes to show
  * @param themeName - A theme of the dashboard; the saved one when not given
- * @returns Whether the person asked to start it again from the code on disk
+ * @returns How it was left: back to the projects, reload, or quit
  */
-export async function renderPanel(project: Project, themeName?: string): Promise<boolean> {
+export async function renderPanel(project: Project, themeName?: string): Promise<PanelOutcome> {
   const wanted = themeName ?? readSettings().theme ?? DEFAULT_THEME;
-  const theme = THEMES[wanted in THEMES ? wanted : DEFAULT_THEME];
-  paintBackground(theme);
+  currentTheme = wanted in THEMES ? wanted : DEFAULT_THEME;
+  paintBackground(THEMES[currentTheme]);
   // The mouse selects text here, whatever the screen before was doing with it
   Deno.stdout.writeSync(new TextEncoder().encode(MOUSE_OFF));
   let selected = 0;
-  isReloadRequested = false;
+  outcome = 'quit';
   while (true) {
     pagerRequest = null;
     const app = render(
-      <Panel project={project} theme={theme} initialSelected={selected} />,
+      <Panel project={project} initialTheme={currentTheme} initialSelected={selected} />,
       { exitOnCtrlC: false }
     );
     await app.waitUntilExit();
@@ -493,35 +774,8 @@ export async function renderPanel(project: Project, themeName?: string): Promise
     }
     // The pager left the alternate screen on its way out: back into it
     Deno.stdout.writeSync(new TextEncoder().encode('\x1b[?1049h\x1b[H\x1b[2J'));
-    paintBackground(theme);
+    paintBackground(THEMES[currentTheme]);
   }
-  return isReloadRequested;
+  return outcome;
 }
 
-/**
- * Open the panel full screen, and give the terminal back as it was
- *
- * @param project - The project whose processes to show
- * @returns Whether the person asked to start it again from the code on disk
- */
-export async function openPanel(project: Project): Promise<boolean> {
-  const encoder = new TextEncoder();
-  // Alternate screen. The mouse is left to the terminal, so that text can be selected
-  Deno.stdout.writeSync(encoder.encode('\x1b[?1049h\x1b[H'));
-  // Each line is as wide as the screen: frames are written over one another,
-  // without the erasing that makes a terminal flash
-  const write = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: any, ...rest: any[]) =>
-    write(
-      typeof chunk === 'string'
-        ? `\x1b[?2026h${chunk.replaceAll('\x1b[2K', '')}\x1b[?2026l`
-        : chunk,
-      ...rest
-    )) as typeof process.stdout.write;
-  try {
-    return await renderPanel(project);
-  } finally {
-    process.stdout.write = write;
-    Deno.stdout.writeSync(encoder.encode(MOUSE_OFF + '\x1b[?1049l'));
-  }
-}

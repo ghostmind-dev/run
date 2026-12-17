@@ -12,8 +12,6 @@ commands and everything it knows comes from each folder's `meta.json`.
 |---|---|
 | `run projects` | The dashboard: every project, its workspace (a Rex session), its git state. Where almost all the work happens |
 | `run routine <name>` | Runs an entry of the folder's `routines` |
-| `run project start [profile]` | Starts the routines of the current folder's project: one profile, or all. What already runs is left alone |
-| `run project status` | What each routine pane of the current folder's project is running |
 | `run workspace …` | Builds and closes workspaces from the command line. `run rex …` is a second name for the same commands |
 | `run process start\|down\|status\|logs\|restart` | A project's processes, kept running by the runner with no pane. See *Processes: the runner* |
 | `run project` | The processes panel of the current folder's project |
@@ -72,7 +70,7 @@ directory inside a pane changes nothing.
 | `/` | Filter by name, folder, tag or group |
 | `o` | Sort by the next column, then by none; `O` reverses the direction. A click on a column title does the same, in the table and in the pane view. Works on every screen, each with its own order, and is remembered |
 | `esc` | Clear the filter, the scope and the marks |
-| `p` | Show the panes of an open project (see below) |
+| `enter` / `d` | On an open project: its processes, with their logs (the same screen as `run project`); `esc` there comes back |
 | `r` | Rescan the folders (picks up `meta.json` edits) |
 | `R` | Restart the dashboard (picks up a new version of `run`) |
 | `T` | Next colour theme |
@@ -99,24 +97,9 @@ exactly the routines of that profile. Ticks can still be changed by hand after.
 The usual switch of context: go to the `here` row, **Close others**, then mark
 the projects wanted and **Open**, or `t`, pick the group and `o`; then `enter`.
 
-### The panes of an open project
+### Inside a project: its processes
 
-`p` on an open project (or **Open** on it) opens its pane view, which has two
-levels and one alternative listing:
-
-- **Tabs**: one line per tab, with how many panes it has, how many name a routine, and how many are running something. `enter` goes into a tab.
-- **A tab's panes**: each pane, the routine it names, and what is running in it now (`idle`, a command, or an agent and its state). `esc` or left goes back to the tabs.
-- **All panes** (`f`): every pane of every tab in one list. `f` again returns to the tabs. The choice is remembered: the pane view opens the same way next time.
-
-`s` starts the selected line: a pane's routine, or every pane of a tab. `S`
-starts every idle pane that names a routine. On a pane, `enter` lists the
-routines of the `meta.json` its tab comes from (the pane's own one marked as
-default) and runs the one chosen; `s` does the same when the pane names none. Only an idle shell is typed into:
-a pane already running something is skipped. `esc` at the tabs returns to the
-projects.
-
-`run projects --dry-run` shows what each action would do without doing it.
-`run projects --list` prints the table once.
+`enter` or `d` on an open project shows its processes: what runs, a pulse of what each wrote lately, the logs, start and stop. It reads the runner only, so it is the same in any terminal. The list does not show a workspace's tabs and panes: the terminal shows those, and `run workspace status [label]` prints which pane runs what.
 
 ## The control panel: `run kit`
 
@@ -164,6 +147,10 @@ Typical questions and where the answer is:
 `status` is one of `open`, `here`, `closed`, `no workspace`, `stray`.
 The output reflects the moment it is asked; nothing is cached.
 
+## The same thing as tools: `run mcp`
+
+`run mcp --root <folder>` serves `run` over stdio as an MCP server (`claude mcp add run --scope user -- run mcp --root /Volumes/Projects`; another machine's: `ssh <host> run mcp --root …`). When a session has the `run` tools, use them in place of the commands: `projects_list`, `process_status`, `process_logs`, `process_start`, `process_stop`, `process_restart`, `routine_list`, `routine_run`, `sync`. Each runs the command it is named after and returns its JSON. `process_start` takes one project by name and cannot start every project. `routine_run` is for a routine that ends by itself (it is ended after 120 seconds): a routine that keeps running is a process.
+
 ## Acting from a session
 
 A Claude session in a pane can answer "where am I" and open things without asking the person. `run` says what
@@ -190,10 +177,10 @@ It builds the tabs that are missing and starts nothing. Then, only when the pers
 
 | Wanted | Command |
 |---|---|
-| One way of working | `run -p <path> project start <profile>` |
-| Every routine | `run -p <path> project start` |
+| One way of working | `run workspace start <label> <profile>` |
+| Every routine | `run workspace start <label>` |
 | One pane | `run -p <path> workspace init <label> --all --no-focus --start --only <tab/pane>` on a workspace not yet open; on an open one, type `run routine <name>` into that pane with the `rex` skill, after checking in `--panes` that it is idle |
-| See what would start | add `--dry-run` to `project start` |
+| See what would start | add `--dry-run` to `workspace start` |
 
 **Show it to the person**: `run workspace attach <label>` moves the screen to that workspace. Do it only when they
 asked to go there; building never needs it.
@@ -363,18 +350,19 @@ To close every workspace and rebuild only some (after a restart of the Mac, or "
 
 ### Starting later, without restarting
 
-`run project` acts on the project of the current folder (`run projects` is all of
-them). A workspace opened empty can be started afterwards, and a second profile added
-to a first, from anywhere inside the project:
+`run workspace start` types the routines a workspace's panes name into them. A
+workspace opened empty can be started afterwards, and a second profile added to a
+first. Without a name it acts on the current folder's project. It is the terminal's
+side only: a project's processes are started with `run process start`, and
+`run project` knows nothing of panes.
 
 | Command | Effect |
 |---|---|
-| `run project start <profile>` | Opens the workspace or adds the tabs it lacks (like `init --all --no-focus`), then types each routine of that profile into its pane, **only if the pane is idle**. A pane already running something (a database two profiles share) is left as it is |
-| `run project start` | The same for every routine |
+| `run workspace start [label] [profile]` | Opens the workspace or adds the tabs it lacks (like `init --all --no-focus`), then types each routine of the profile (every routine without one) into its pane. A pane already running something is left alone |
+| `run workspace status [label]` | Each pane that names a routine: running (and what), idle, or not open, with its profiles |
 | `… --dry-run` | Says what would start, types nothing |
-| `run project status` | Each pane that names a routine: running (and what), idle, or not open, with its profiles |
 
-`init --start` only starts panes of the tabs it creates; `run project start` is the one
+`init --start` only starts panes of the tabs it creates; `run workspace start` is the one
 that works on a workspace already open.
 
 ### Project colours
@@ -423,23 +411,28 @@ A project's long-running processes do not live in panes. Most are dev watchers (
 - **`routine`:** instead of `command`, the name of a routine of the same file, for a command that should also be runnable by hand with `run routine <name>`. Do not write the same command in both places.
 - **`profiles`:** the sets it starts with (`run process start --profile web`).
 - **`auto: false`:** it starts only when named. Use it for a process that needs a person or a device.
+- **`revive`:** whether the runner restarts it by itself when it has gone stale. Default: as `auto`. `"revive": false` on a server keeps the runner's hands off it; `"revive": true` on an `auto: false` process includes it.
 - **Panes or runner, per project:** a pane that names a `routine` still starts it in that pane, as before; a process starts in the runner. A project with a few things to run can keep them in panes and write no `processes` block; one with many writes processes and keeps its tabs for work. A project can mix both. When a pane and a process name the same routine, starting the project sends it to the runner.
-- **Order:** processes in a folder called `db` start first. Nothing waits for the database to be ready.
+- **`health`:** how the runner tells that it works, beyond being there. One check or a list, every one must pass: `{ "http": "http://localhost:3000/health" }` (an answer below 500), `{ "port": 5432 }` (the port accepts a connection), `{ "command": "bash scripts/ready.sh" }` (exit 0, no shell). Looked at every 15 seconds: `starting` until a look passes (two minutes at most), `healthy`, `unhealthy` after three failed looks in a row. An unhealthy process is restarted when `revive` allows it. Without `health` the runner only knows that the process is there: write one for anything that listens on a port.
+- **`restart`:** what happens when it ends by itself. `on-failure` (the default) starts it again when its exit code is not 0, `always` whatever the code, `no` never. It waits 5 s, then twice as long each time, and gives up after 5 ends in a row (the log says so). One that was asked to stop is never started again.
+- **`after`:** the processes that must be up first: keys of the same file, or full names (`"after": ["db-server"]`). One with `health` must be healthy, one without must have run 3 seconds; the process reads `waiting` meanwhile, and starts anyway after 90 seconds.
+- **Order:** processes in a folder called `db` start first; `after` is what makes one wait for another to be ready.
 
 **Commands.** With no project named, they act on the project of the current folder.
 
 | Command | What it does |
 |---|---|
-| `run process start [project]` | Starts its processes; one already running is left alone. `--profile <name>`, `--only <a,b>`, `--dry-run`, `--all` (every project) |
-| `run process status [project]` | Per process: `running` (and since when; a recent error line of its output is shown beside it, and does not make it down), `exit <code>`, `stopped`, `down`. `--all`: one line per project (`3/8`). `--json` |
+| `run process start [project]` | Starts its processes; one already running is left alone. `--profile <name>`, `--only <a,b>`, `--dry-run`. `--every-project` does it for every project on the machine; `--all` is refused, because it reads as "all of this project" |
+| `run process status [project]` | Per process: `healthy`, `starting` or `unhealthy` when it has checks, else `running` (and since when; a recent error line of its output is shown beside it, and does not make it down), `exit <code>`, `stopped`, `down`. `--all`: one line per project (`3/8`). `--json` |
 | `run process logs <project> [process]` | The end of its output: `--lines <n>`, `--follow`, `--json`. With no process: all of them together, in the order the lines came, each after its process's name |
 | `run process restart <project> <process...>` | Stops then starts them, from `meta.json` as it is now |
 | `run process stop [project]` | Stops them and ends the runner; `--only <a,b>` stops some and keeps it |
-| `run project` | The panel for this folder's project: the processes on the left, the selected one's log on the right, with a first row `all` that shows every process's lines together; `s` start, `x` stop, `r` restart, `a` start all, `X` stop all, `u`/`d` scroll, `space` pause, `w` the log alone over the whole width, `m` wheel scrolling, `c` copy the lines on screen, `enter` the whole log in `less`, `R` start the panel again from the code on disk, `f` follow, `q` leave. Text is selected and copied with the mouse; the log stands still while paused or scrolled back |
+| `run project` | The same interface as `run projects`, opened on this folder's project: its processes on the left, the selected one's log on the right, with a first row `all` for every process's lines together. `s` start, `x` stop, `r` restart, `a` start all, `X` stop all, `u`/`d` scroll, `space` pause, `c` copy the lines on screen, `enter` the whole log in `less`, `w` the log alone, `esc` the list of projects, `R` reload, `q` quit |
 
-- **In the dashboard:** PROCS shows `3/8`; `d` on a project opens its panel; the Open question lists the processes first, marked `(runner)`, and starts them in the runner instead of in panes. `run project start [profile]` does the same.
+- **One interface, two screens per project:** `run projects` and `run project` are the same application. In the list, `enter` or `d` on an open project shows its processes  and `esc` there goes back to the list; `run project` opens directly on the processes of the current folder's project. The processes screen knows nothing of Rex: it works in any terminal. The list no longer shows a workspace's tabs and panes: `run workspace status` prints them. PROCS shows `3/8`; the Open question lists the processes first, marked `(runner)`, and starts them in the runner instead of in panes. `run project start [profile]` does the same.
 - **Where things are:** `~/.local/state/run/processes/<project>/`: `<process>.log` and `_all.log`, the shared one (one earlier file kept past 5 MB), `state.json`, `supervisor.log`.
 - **Stopping** sends Ctrl-C to the process and everything it started, then kills what is left after 15 seconds. A watcher started with `--cleanup=false` leaves its pods in the cluster.
 - **It outlives its terminal:** the runner has a session of its own, so closing the tab, the window or Rex itself stops nothing.
+- **It revives stale watchers:** a `skaffold dev` that outlives a sleep is still there but no longer follows the cluster. After the machine slept more than two minutes, the runner waits for the network, then restarts each revived process, the database first. It does the same when a process's output says it lost the cluster (its dev loop ended, or the cluster's API stopped answering three times in five minutes). Each restart is a line in the log (`restarting: the machine slept 43 min`), at most one per process every five minutes; one that ends at once is tried again five times, later each time.
 - **What it does not do:** restart a process that exited (it shows `exit <code>`: read its log, then `run process restart`), or survive a reboot (`run process start` again).
 - **Another machine:** `ssh <host> run process start <project>`; its count shows in the dashboard's PROCS column.

@@ -1,6 +1,6 @@
 {
   "name": "@ghostmind/run",
-  "version": "0.23.1",
+  "version": "0.24.0",
   "license": "MIT",
   "description": "A CLI toolkit for Ghostmind projects: a projects dashboard, project workspaces, routines, and more",
   "exports": {

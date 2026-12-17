@@ -28,15 +28,21 @@ run process status <project> --json     # every process of one project
 run process status --all --json         # every project on this machine
 ```
 
-Each process has `name`, `routine`, `path`, `state`, `pid`, `since`, `exitCode`, `log` (its file), `lastOutput` and `trouble`.
+Each process has `name`, `routine`, `path`, `state`, `pid`, `since`, `exitCode`, `log` (its file), `lastOutput`, `trouble`, and from its checks `healthState`, `healthNote` and `restarts`.
 
-**Whether a process is up is `state`, and only `state`.** `trouble` is a line of its output, kept as a hint.
+**Never `run process start --all`:** it is refused, because it once started every project on the machine. With no flag, `start` takes the project named or the current folder's; `--every-project` is the explicit way to start them all, and only when the person asked for exactly that.
+
+**Whether a process is up is `state`; whether it works is `healthState`, when it defines checks.** `trouble` is a line of its output, kept as a hint. A process with no `health` in its `meta.json` has `healthState: "none"`: the runner only knows it is there.
 
 | `state` | Meaning | What to do |
 |---|---|---|
 | `running`, `trouble` null | It works | Nothing |
 | `running`, `trouble` set | It is up. It wrote a line that looks like an error in the last ten minutes of output; that can be a request that failed, not the process | Read the log before concluding; never report it as down |
-| `exited` | It ended by itself, with `exitCode` | Read the log, fix the cause, then restart |
+| `running`, `healthState` `healthy` | Its checks pass: it works, measured | Nothing |
+| `running`, `healthState` `starting` | No check has passed yet, in its first two minutes | Wait |
+| `running`, `healthState` `unhealthy` | It is there and does not answer: a check failed three looks in a row; `healthNote` says which | Read the log. The runner restarts it by itself when `revive` allows it |
+| `waiting` | It was asked to start and waits for the processes it comes `after`; `healthNote` names them | Look at those processes |
+| `exited` | It ended by itself, with `exitCode`. `restarts` counts the times the runner started it again; after 5 ends in a row it is left as it is | Read the log, fix the cause, then restart |
 | `stopped` | Someone stopped it | Start it only if asked |
 | `down` | Not started since the runner began | Start it only if asked |
 
@@ -64,6 +70,7 @@ run process stop <project>                     # stop all and end the runner
 ```
 
 - **Start or stop only what the user asked for.** These are the user's running watchers: a stop interrupts their work, and a watcher restarted in a loop hides its error.
+- **The runner restarts stale watchers itself** after a sleep or a lost cluster: a line `── run · … · restarting: …` in the log says so. Do not restart one for that reason again.
 - **A watcher reloads by itself.** After editing source, read its log to see the reload; restart only when the log shows it did not pick the change up, or its configuration changed.
 - **After a start, wait a few seconds, then read the status again**: a process that fails at once shows `exited`.
 - On another machine: the same commands through `ssh <host>`.
