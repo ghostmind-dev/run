@@ -1,7 +1,7 @@
 # @ghostmind-dev/run
 
 The npm launcher of [`run`](https://github.com/ghostmind-dev/run), a CLI for Ghostmind projects: a
-projects dashboard, project workspaces and routines.
+projects dashboard, project sessions and routines.
 
 `run` is a Deno program published on JSR as [`@ghostmind/run`](https://jsr.io/@ghostmind/run). This
 package installs a `run` command that starts the JSR release of the same version with your Deno, so it

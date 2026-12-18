@@ -1,11 +1,11 @@
 ---
 name: reset
-description: Start the Rex workspaces again from nothing - close every workspace, keep or build the `run` hub, then build only the project workspaces asked for, with nothing started, one profile started, or every routine started. Use when the user runs /run:reset, or says "reset my spaces", "wipe everything and open X", "start fresh", "I just restarted my computer", "Rex has too many sessions open", "the spaces do not know their repository any more", "close everything and give me X and Y", "I only want the relay space", or names the set of projects they want open now.
+description: Start the Rex sessions again from nothing - close every session, keep or build the `run` hub, then build only the project sessions asked for, with nothing started, one profile started, or every routine started. Use when the user runs /run:reset, or says "reset my spaces", "wipe everything and open X", "start fresh", "I just restarted my computer", "Rex has too many sessions open", "the spaces do not know their repository any more", "close everything and give me X and Y", "I only want the relay space", or names the set of projects they want open now.
 ---
 
 # Reset the spaces
 
-A workspace is a Rex session. When too many are open, or some no longer match their
+A session is a Rex session. When too many are open, or some no longer match their
 project, repairing them one by one is slower than starting again. One script does it:
 
 ```bash
@@ -20,10 +20,10 @@ project, repairing them one by one is slower than starting again. One script doe
 ## What it does
 
 1. **Checks** every project named, before it closes anything. An unknown project, a project
-   with no workspace or an unknown profile stops the script with nothing closed.
-2. **Closes** every open workspace, strays included. Closing a workspace kills what runs in
+   with no session or an unknown profile stops the script with nothing closed.
+2. **Closes** every open session, strays included. Closing a session kills what runs in
    its panes.
-3. **Makes sure the hub is there**: the `run` project always has a workspace. It is never
+3. **Makes sure the hub is there**: the `run` project always has a session. It is never
    in the list of projects; it is always kept or built.
 4. **Builds** each project asked for, in the order given, without moving to it.
 
@@ -33,7 +33,7 @@ Each argument is a project name, with an optional suffix:
 
 | Argument | Effect |
 |---|---|
-| `relay` | Builds the workspace. Starts nothing |
+| `relay` | Builds the session. Starts nothing |
 | `relay:mobile` | Builds it and starts the routines of the panes in the `mobile` profile |
 | `relay:all` | Builds it and starts every routine a pane names |
 
@@ -48,17 +48,17 @@ Each argument is a project name, with an optional suffix:
 
 ## What it leaves alone
 
-- **The workspace the script runs from.** Closing it would kill the session half way. When
-  that workspace is the hub, it is kept as it is. When it is another project, it stays open
+- **The session the script runs from.** Closing it would kill the session half way. When
+  that session is the hub, it is kept as it is. When it is another project, it stays open
   and the hub is built beside it: tell the user to close it by hand if they want it gone.
-- **Other machines.** Only local workspaces are closed and built.
+- **Other machines.** Only local sessions are closed and built.
 
 ## How to run it
 
 1. The user's message names the projects. When it names none and they said to wipe
    everything, reset to the hub alone. When it names none and says nothing about wiping, ask
    which projects they want.
-2. Run `--dry-run` first when other workspaces are open and the user did not clearly say to
+2. Run `--dry-run` first when other sessions are open and the user did not clearly say to
    wipe them, and show them what would close. When they said "wipe everything", run directly.
 3. Report in a few lines: what was closed, what was built, what was started.
 

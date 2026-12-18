@@ -1,8 +1,8 @@
 {
   "name": "@ghostmind/run",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "license": "MIT",
-  "description": "A CLI toolkit for Ghostmind projects: a projects dashboard, project workspaces, routines, and more",
+  "description": "A CLI toolkit for Ghostmind projects: a projects dashboard, project sessions in Rex, routines, and more",
   "exports": {
     ".": "./run/main.ts",
     "./cmd": "./run/bin/cmd.ts"

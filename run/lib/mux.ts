@@ -27,7 +27,8 @@
  * The workspaces a meta.json defines, under its `rex` key
  */
 export function workspacesOf(meta: any): any[] {
-  const own = meta?.rex?.workspaces;
+  // `sessions` is the name in Rex; `workspaces` is the earlier one, still read
+  const own = meta?.rex?.sessions ?? meta?.rex?.workspaces;
   return Array.isArray(own) ? own : [];
 }
 
@@ -348,6 +349,17 @@ interface RexWindow {
 }
 
 /** The windows of a Rex session, each with its terminal blocks */
+/**
+ * A tab's label without the icon `run` puts before it: the label is how a tab
+ * is matched to its meta.json, so the icon can change without breaking that
+ *
+ * @param label - The label as Rex shows it, such as `🌐 ui`
+ * @returns The label as meta.json writes it, such as `ui`
+ */
+export function bareLabel(label: string): string {
+  return label.replace(/^[^\p{L}\p{N}\s]+\s+/u, '');
+}
+
 async function rexWindows(
   session: string,
   host: string | null = null
@@ -357,7 +369,7 @@ async function rexWindows(
   );
   return (view?.windows ?? []).map((window: any) => ({
     id: window.window_id,
-    label: window.label ?? '',
+    label: bareLabel(window.label ?? ''),
     blocks: (window.layers ?? [])
       .flatMap((layer: any) => layer.blocks ?? [])
       .filter((block: any) => block.flavor === 'com.superlogical.terminal.shell')

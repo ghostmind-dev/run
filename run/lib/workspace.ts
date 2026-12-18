@@ -91,6 +91,8 @@ interface LayoutTab {
    * workspace with many apps keeps its tab row readable.
    */
   prefix?: boolean;
+  /** An emoji (or one Nerd Font glyph) shown before the label in the tab bar */
+  icon?: string;
   layout: 'sections' | 'grid' | 'compact';
   path?: string;
   env?: Record<string, string>;
@@ -528,9 +530,11 @@ async function createTab(
   }
 
   const mux = backend();
+  // Rex has no icon of its own for a tab: the icon goes before the label, and
+  // is left out again whenever a label is read back (see rexWindows in mux.ts)
   const created = await mux.createTab(
     workspaceId,
-    tabLabel,
+    tab.icon?.trim() ? `${tab.icon.trim()} ${tabLabel}` : tabLabel,
     tabPath,
     tab.env ?? {}
   );
@@ -917,15 +921,16 @@ async function closeWorkspacesByLabel(
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * Register the workspace commands: `run workspace …` (alias `run ws`), and
- * `run rex …` as a second name for the same ones
+ * Register the session commands: `run session …` (a Rex session: a project's
+ * tabs and panes), with `run workspace` and `run ws`, their earlier names, and
+ * `run rex …` as other names for the same ones
  */
 export default async function workspace(program: any): Promise<void> {
   register(
-    program.command('workspace').alias('ws'),
-    "the project workspace: build it, show it, close it"
+    program.command('session').aliases(['workspace', 'ws']),
+    "the project's Rex session: build its tabs and panes, start their routines, show it, close it"
   );
-  register(program.command('rex'), 'the same commands as `run workspace`');
+  register(program.command('rex'), 'the same commands as `run session`');
 }
 
 function register(group: any, description: string): void {

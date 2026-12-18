@@ -73,120 +73,9 @@
       "uniqueItems": true,
       "description": "Names of the groups this project belongs to: sets of projects worked on together, wherever their folders are. Set on a 'project' meta.json only."
     },
-    "processes": {
-      "type": "object",
-      "description": "The processes of this app: what 'run process start' starts in the runner, with no pane. Each key names a process. In an app's meta.json a process is called after the app, or '<app>-<key>' when the app defines several; in the project's own meta.json it is called by its key.",
-      "additionalProperties": {
-        "type": "object",
-        "properties": {
-          "command": {
-            "type": "string",
-            "description": "The command the process runs, in this folder. It stays up: a watcher, a server. Like a routine it is split on spaces and run without a shell, so anything with cd, &&, pipes or quotes goes in a script."
-          },
-          "routine": {
-            "type": "string",
-            "description": "Instead of 'command': the name of a routine of this meta.json to run, when the same command should also be runnable by hand with 'run routine <name>'. 'command' wins when both are given."
-          },
-          "profiles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The profiles the process is part of: sets of processes started together ('run process start --profile web'). Names without spaces."
-          },
-          "auto": {
-            "type": "boolean",
-            "description": "Whether 'run process start' starts it when no process is named. Default true. false is for a process that needs a person or a device: it starts only when named ('run process start --only <name>')."
-          },
-          "revive": {
-            "type": "boolean",
-            "description": "Whether the runner starts the process again by itself when it has gone stale: after the machine slept more than two minutes, or when its output says it lost the cluster (skaffold's dev loop ending, the cluster's API not answering). Default: as 'auto', so the servers are revived and what needs a person or a device is not."
-          },
-          "description": {
-            "type": "string",
-            "description": "What the process is, for a person or an agent reading the file."
-          },
-          "health": {
-            "description": "How the runner tells that the process works, beyond being there. One check, or a list: every one must pass. Checked every 15 seconds. 'starting' until one look passes (two minutes at most), 'unhealthy' after three failed looks in a row; an unhealthy process is restarted when 'revive' allows it.",
-            "oneOf": [
-              {
-                "type": "object",
-                "description": "One way to tell that the process works: exactly one of http, port, command.",
-                "properties": {
-                  "http": {
-                    "type": "string",
-                    "description": "A URL the runner fetches; an answer below 500 passes."
-                  },
-                  "port": {
-                    "type": "integer",
-                    "description": "A port of this machine that must accept a connection."
-                  },
-                  "command": {
-                    "type": "string",
-                    "description": "A command run in the app's folder, split on spaces (no shell); exit code 0 passes."
-                  }
-                },
-                "additionalProperties": false
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "description": "One way to tell that the process works: exactly one of http, port, command.",
-                  "properties": {
-                    "http": {
-                      "type": "string",
-                      "description": "A URL the runner fetches; an answer below 500 passes."
-                    },
-                    "port": {
-                      "type": "integer",
-                      "description": "A port of this machine that must accept a connection."
-                    },
-                    "command": {
-                      "type": "string",
-                      "description": "A command run in the app's folder, split on spaces (no shell); exit code 0 passes."
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              }
-            ]
-          },
-          "restart": {
-            "type": "string",
-            "enum": [
-              "no",
-              "on-failure",
-              "always"
-            ],
-            "description": "What the runner does when the process ends by itself. 'on-failure' (the default) starts it again when its exit code is not 0; 'always' whatever the code; 'no' never. It waits 5 s, then twice as long each time, and gives up after 5 ends in a row. A process asked to stop is never started again."
-          },
-          "after": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The processes that must be up before this one starts: keys of this file, or full names of processes of the project (for example 'db-server'). One with a health check must be healthy; one without must have run 3 seconds. After 90 seconds it starts anyway."
-          }
-        },
-        "anyOf": [
-          {
-            "required": [
-              "command"
-            ]
-          },
-          {
-            "required": [
-              "routine"
-            ]
-          }
-        ],
-        "additionalProperties": false
-      }
-    },
     "rex": {
-      "$ref": "#/$defs/workspaces",
-      "description": "The project's workspace: a Rex session, where a tab is a window and a pane is a block. A project maps to one workspace."
+      "$ref": "#/$defs/session",
+      "description": "The project's Rex session: what tabs and panes `run session init` builds, and the routine each pane runs. A pane's `routine` and `profiles` are what `run project` and `run session start` start in it."
     }
   },
   "required": [
@@ -194,110 +83,6 @@
     "name"
   ],
   "$defs": {
-    "workspaces": {
-      "type": "object",
-      "description": "Workspace configuration: a Rex session, where a tab is a window and a pane is a block. A project maps to one workspace. Multiple meta.json files can contribute tabs to the same workspace label (assembled with --all).",
-      "properties": {
-        "workspaces": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "properties": {
-              "label": {
-                "type": "string",
-                "description": "Workspace label (typically the project name). Multiple meta.json files can contribute tabs to the same label."
-              },
-              "cwd": {
-                "type": "string",
-                "description": "Working directory for the workspace. If starts with '/', treated as absolute path. Otherwise, relative to meta.json location."
-              },
-              "color": {
-                "type": "string",
-                "enum": [
-                  "red",
-                  "orange",
-                  "yellow",
-                  "green",
-                  "teal",
-                  "blue",
-                  "purple",
-                  "pink"
-                ],
-                "description": "The project's colour, for a tool that shows one beside the session (a sessions sidebar). run itself paints nothing. Set on the project's own meta.json."
-              },
-              "env": {
-                "type": "object",
-                "description": "Environment variables applied to the workspace as key-value pairs",
-                "additionalProperties": {
-                  "type": "string"
-                }
-              },
-              "focus": {
-                "type": "boolean",
-                "description": "Focus this workspace after init (init never steals focus by default)"
-              },
-              "tabs": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "label": {
-                      "type": "string",
-                      "description": "Tab label (prefixed with the app name at init, unless prefix is false)"
-                    },
-                    "prefix": {
-                      "type": "boolean",
-                      "default": true,
-                      "description": "Prefix the label with the app name. Set false when the label already names the app, to keep the tab row readable in a workspace with many apps."
-                    },
-                    "path": {
-                      "type": "string",
-                      "description": "Starting directory for all panes in this tab. If starts with '/', treated as absolute path. Otherwise, relative to workspace cwd (the contributing meta.json location by default)."
-                    },
-                    "env": {
-                      "type": "object",
-                      "description": "Environment variables applied to this tab as key-value pairs",
-                      "additionalProperties": {
-                        "type": "string"
-                      }
-                    },
-                    "focus": {
-                      "type": "boolean",
-                      "description": "Focus this tab after the workspace is built"
-                    },
-                    "layout": {
-                      "type": "string",
-                      "enum": [
-                        "sections",
-                        "grid",
-                        "compact"
-                      ],
-                      "description": "Layout mode: 'sections' for hierarchical layouts, 'grid' for predefined arrangements, 'compact' for minimal configuration"
-                    },
-                    "section": {
-                      "$ref": "#/$defs/section"
-                    },
-                    "grid": {
-                      "$ref": "#/$defs/grid"
-                    },
-                    "compact": {
-                      "$ref": "#/$defs/compact"
-                    }
-                  },
-                  "required": [
-                    "label"
-                  ]
-                }
-              }
-            },
-            "required": [
-              "label",
-              "tabs"
-            ]
-          }
-        }
-      }
-    },
     "pane": {
       "type": "object",
       "description": "A pane (a Rex block): where it sits, what it is for, and optionally the routine it usually runs.",
@@ -312,7 +97,7 @@
         },
         "routine": {
           "type": "string",
-          "description": "Name of the routine this pane usually runs, from the `routines` of the same meta.json. `run workspace init --start` types `run routine <name>` into the pane; without --start the pane stays an empty shell. One routine per pane: anything else is typed by hand."
+          "description": "Name of the routine this pane usually runs, from the `routines` of the same meta.json. `run project`, `run session start` and `run session init --start` type `run routine <name>` into the pane; without --start the pane stays an empty shell. One routine per pane: anything else is typed by hand."
         },
         "profiles": {
           "type": "array",
@@ -321,7 +106,7 @@
             "pattern": "^\\S+$"
           },
           "uniqueItems": true,
-          "description": "Names of the profiles this pane's routine is part of: a profile is a set of routines started together (for example 'web'). A name has no spaces. A pane can be in several profiles. Only meaningful on a pane that names a `routine`. Picked in the dashboard's Open question, or with `run workspace init --start --profile <name>`."
+          "description": "Names of the profiles this pane's routine is part of: a profile is a set of routines started together (for example 'web'). A name has no spaces. A pane can be in several profiles. Only meaningful on a pane that names a `routine`. Picked in the dashboard's Open question, or with `run project start <name>`."
         },
         "size": {
           "type": "string",
@@ -341,11 +126,11 @@
         },
         "focus": {
           "type": "boolean",
-          "description": "Focus this pane after the workspace is built"
+          "description": "Focus this pane after the session is built"
         },
         "zoom": {
           "type": "boolean",
-          "description": "Zoom (fullscreen) this pane after the workspace is built; zooming also focuses it"
+          "description": "Zoom (fullscreen) this pane after the session is built; zooming also focuses it"
         }
       },
       "required": [
@@ -461,6 +246,219 @@
         "panes"
       ],
       "additionalProperties": false
+    },
+    "session": {
+      "type": "object",
+      "description": "The project's Rex session: its tabs (windows) and their panes (blocks). A project maps to one session. Several meta.json files can add tabs to the same session label (assembled with --all): the root meta.json and one per app.",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Session label (typically the project name). Several meta.json files can add tabs to the same label."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory for the session. If it starts with '/', it is an absolute path; otherwise it is relative to the meta.json."
+              },
+              "color": {
+                "type": "string",
+                "enum": [
+                  "red",
+                  "orange",
+                  "yellow",
+                  "green",
+                  "teal",
+                  "blue",
+                  "purple",
+                  "pink"
+                ],
+                "description": "The project's colour, for a tool that shows one beside the session (a sessions sidebar). run itself paints nothing. Set on the project's own meta.json."
+              },
+              "env": {
+                "type": "object",
+                "description": "Environment variables applied to the session as key-value pairs",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "focus": {
+                "type": "boolean",
+                "description": "Focus this session after init (init never steals focus by default)"
+              },
+              "tabs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "description": "Tab label (prefixed with the app name at init, unless prefix is false)"
+                    },
+                    "icon": {
+                      "type": "string",
+                      "maxLength": 8,
+                      "description": "An emoji, or one Nerd Font glyph, shown before the tab's label in Rex's tab bar, such as \"🌐\" for a web app or \"🗄️\" for a database. Rex has no tab icon of its own, so it is part of the label Rex shows; `run` leaves it out whenever it matches a tab to its meta.json, so it can be changed at any time."
+                    },
+                    "prefix": {
+                      "type": "boolean",
+                      "default": true,
+                      "description": "Prefix the label with the app name. Set false when the label already names the app, to keep the tab row readable in a session with many apps."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Starting directory for all panes in this tab. If starts with '/', treated as absolute path. Otherwise, relative to the session's cwd (the contributing meta.json location by default)."
+                    },
+                    "env": {
+                      "type": "object",
+                      "description": "Environment variables applied to this tab as key-value pairs",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "focus": {
+                      "type": "boolean",
+                      "description": "Focus this tab after the session is built"
+                    },
+                    "layout": {
+                      "type": "string",
+                      "enum": [
+                        "sections",
+                        "grid",
+                        "compact"
+                      ],
+                      "description": "Layout mode: 'sections' for hierarchical layouts, 'grid' for predefined arrangements, 'compact' for minimal configuration"
+                    },
+                    "section": {
+                      "$ref": "#/$defs/section"
+                    },
+                    "grid": {
+                      "$ref": "#/$defs/grid"
+                    },
+                    "compact": {
+                      "$ref": "#/$defs/compact"
+                    }
+                  },
+                  "required": [
+                    "label"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "label",
+              "tabs"
+            ]
+          }
+        },
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Session label (typically the project name). Several meta.json files can add tabs to the same label."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory for the session. If it starts with '/', it is an absolute path; otherwise it is relative to the meta.json."
+              },
+              "color": {
+                "type": "string",
+                "enum": [
+                  "red",
+                  "orange",
+                  "yellow",
+                  "green",
+                  "teal",
+                  "blue",
+                  "purple",
+                  "pink"
+                ],
+                "description": "The project's colour, for a tool that shows one beside the session (a sessions sidebar). run itself paints nothing. Set on the project's own meta.json."
+              },
+              "env": {
+                "type": "object",
+                "description": "Environment variables applied to the session as key-value pairs",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "focus": {
+                "type": "boolean",
+                "description": "Focus this session after init (init never steals focus by default)"
+              },
+              "tabs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "description": "Tab label (prefixed with the app name at init, unless prefix is false)"
+                    },
+                    "icon": {
+                      "type": "string",
+                      "maxLength": 8,
+                      "description": "An emoji, or one Nerd Font glyph, shown before the tab's label in Rex's tab bar, such as \"🌐\" for a web app or \"🗄️\" for a database. Rex has no tab icon of its own, so it is part of the label Rex shows; `run` leaves it out whenever it matches a tab to its meta.json, so it can be changed at any time."
+                    },
+                    "prefix": {
+                      "type": "boolean",
+                      "default": true,
+                      "description": "Prefix the label with the app name. Set false when the label already names the app, to keep the tab row readable in a session with many apps."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Starting directory for all panes in this tab. If starts with '/', treated as absolute path. Otherwise, relative to the session's cwd (the contributing meta.json location by default)."
+                    },
+                    "env": {
+                      "type": "object",
+                      "description": "Environment variables applied to this tab as key-value pairs",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "focus": {
+                      "type": "boolean",
+                      "description": "Focus this tab after the session is built"
+                    },
+                    "layout": {
+                      "type": "string",
+                      "enum": [
+                        "sections",
+                        "grid",
+                        "compact"
+                      ],
+                      "description": "Layout mode: 'sections' for hierarchical layouts, 'grid' for predefined arrangements, 'compact' for minimal configuration"
+                    },
+                    "section": {
+                      "$ref": "#/$defs/section"
+                    },
+                    "grid": {
+                      "$ref": "#/$defs/grid"
+                    },
+                    "compact": {
+                      "$ref": "#/$defs/compact"
+                    }
+                  },
+                  "required": [
+                    "label"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "label",
+              "tabs"
+            ]
+          },
+          "description": "The earlier name of `sessions`, still read. Write `sessions`."
+        }
+      }
     }
   }
 }

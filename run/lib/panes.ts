@@ -1,14 +1,11 @@
 /**
- * @fileoverview `run workspace start` and `status`: the routines a workspace's panes name
+ * @fileoverview `run session start` and `status`: the routines a session's panes name
  *
- * `run workspace start [workspace] [profile]` brings a project's workspace up
+ * `run session start [session] [profile]` brings a project's session up
  * to what its meta.json describes and types the routines of one profile (all
  * of them without one) into their panes. It never restarts anything: a pane
- * already running something is left as it is. `run workspace status` shows
+ * already running something is left as it is. `run session status` shows
  * each pane that names a routine and what it runs now.
- *
- * This is the terminal's side of a project. Its processes are another matter:
- * they live in the runner and are started with `run process start`.
  *
  * @module
  */
@@ -99,12 +96,12 @@ async function projectOf(label?: string): Promise<Project> {
   if (!project) {
     throw new Error(
       label
-        ? `no project has a workspace named '${label}'`
+        ? `no project has a session named '${label}'`
         : `no project here: no meta.json with "type": "project" above ${Deno.cwd()}`
     );
   }
   if (!project.label) {
-    throw new Error(`${project.name} defines no workspace`);
+    throw new Error(`${project.name} defines no session`);
   }
   return project;
 }
@@ -225,14 +222,44 @@ async function start(
 // STATUS
 ////////////////////////////////////////////////////////////////////////////////
 
-async function status(label: string | undefined): Promise<void> {
+async function status(label: string | undefined, isJson = false): Promise<void> {
   const project = await projectOf(label);
   const panes = await openPanes(project);
   const profiles = profilesOf(project.routines);
 
+  if (isJson) {
+    // What an agent needs: each pane that names a routine, and what it runs now
+    console.log(
+      JSON.stringify(
+        {
+          project: project.name,
+          session: project.label,
+          isOpen: panes !== null,
+          profiles,
+          panes: project.routines.map((routine) => {
+            const pane = panes?.find(
+              (entry) => entry.tab === routine.tab && entry.name === routine.pane
+            );
+            return {
+              tab: routine.tab,
+              pane: routine.pane,
+              routine: routine.routine,
+              profiles: routine.profiles,
+              state: !pane ? 'not open' : pane.isIdle ? 'idle' : 'running',
+              running: pane && !pane.isIdle ? pane.running : null,
+            };
+          }),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   console.log(
     chalk.green(`${project.name}`) +
-      chalk.gray(` · workspace ${project.label} ${panes ? 'open' : 'not open'}`)
+      chalk.gray(` · session ${project.label} ${panes ? 'open' : 'not open'}`)
   );
   if (profiles.length > 0) {
     console.log(chalk.gray(`profiles: ${profiles.join(', ')}`));
@@ -269,17 +296,33 @@ async function status(label: string | undefined): Promise<void> {
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * Add `start` and `status` to a workspace command group
+ * Add `start` and `status` to a command group
  *
- * @param group - `run workspace`, or its alias `run rex`
+ * @param group - `run session` (or one of its other names), or `run project`
+ * @param isHere - For `run project`: the current folder's project only, so no
+ *                 session is named
  */
-export function registerPaneCommands(group: any): void {
-  group
+export function registerPaneCommands(group: any, isHere = false): void {
+  const startCommand = group
     .command('start')
     .description(
-      "type the routines a workspace's panes name into them: one profile, or all; what already runs is left as it is"
-    )
-    .argument('[workspace]', "the workspace (default: the current folder's project)")
+      "type the routines the panes name into them: one profile, or all; what already runs is left as it is"
+    );
+  if (isHere) {
+    startCommand
+      .argument('[profile]', 'the profile to start (default: every routine)')
+      .option('--dry-run', 'show what would start without typing anything')
+      .action(async (profile: string | undefined, options: { dryRun?: boolean }) => {
+        try {
+          await start(undefined, profile ?? null, options.dryRun ?? false);
+        } catch (error: any) {
+          console.error(chalk.red(`❌ ${error?.message ?? error}`));
+          Deno.exit(1);
+        }
+      });
+  }
+  if (!isHere) startCommand
+    .argument('[session]', "the session (default: the current folder's project)")
     .argument('[profile]', 'the profile to start (default: every routine)')
     .option('--dry-run', 'show what would start without typing anything')
     .action(
@@ -303,13 +346,19 @@ export function registerPaneCommands(group: any): void {
       }
     );
 
-  group
+  const statusCommand = group
     .command('status')
     .description('show what each pane that names a routine is running')
-    .argument('[workspace]', "the workspace (default: the current folder's project)")
-    .action(async (label: string | undefined) => {
+    .option('--json', 'as JSON');
+  if (!isHere) {
+    statusCommand.argument('[session]', "the session (default: the current folder's project)");
+  }
+  statusCommand
+    .action(async (...args: any[]) => {
+      const label: string | undefined = isHere ? undefined : args[0];
+      const options: { json?: boolean } = isHere ? args[0] : args[1];
       try {
-        await status(label);
+        await status(label, options?.json ?? false);
       } catch (error: any) {
         console.error(chalk.red(`❌ ${error?.message ?? error}`));
         Deno.exit(1);

@@ -32,7 +32,6 @@ import {
   type MuxState,
   type MuxWorkspace,
 } from './mux.ts';
-import { readRunner, whatRuns, type HealthCheck, type ProcessDef } from './runner.ts';
 
 ////////////////////////////////////////////////////////////////////////////////
 // TYPE DEFINITIONS
@@ -68,10 +67,6 @@ export interface Project {
   repo: string;
   /** Uncommitted files and unpushed commits; see readChanges */
   changes: string;
-  /** Its processes: what `run process` starts in the runner; see processesOf */
-  processes: ProcessDef[];
-  /** Its processes that run, out of how many it has (`3/8`); see readProcessCount */
-  dev?: string;
 }
 
 /**
@@ -152,8 +147,6 @@ interface Row {
   /** `none` for a project with no remote, empty for a stray */
   org: string;
   changes: string;
-  /** Processes running out of how many (`3/8`); empty when it has none */
-  dev: string;
   project: Project | null;
   workspace: WorkspaceState | null;
 }
@@ -256,7 +249,6 @@ export async function discoverProjects(root: string): Promise<Project[]> {
       apps: [],
       routines: [],
       tabs: [],
-      processes: [],
       tags: Array.isArray(meta.tags) ? meta.tags : [],
       groups: Array.isArray(meta.groups) ? meta.groups : [],
       branch: '',
@@ -309,15 +301,6 @@ export async function discoverProjects(root: string): Promise<Project[]> {
         });
       }
     }
-  }
-
-  for (const project of projects) {
-    project.processes = processesOf(
-      metas.filter(
-        ({ path }) => path === project.path || path.startsWith(project.path + '/')
-      ),
-      project
-    );
   }
 
   return projects.sort(
@@ -485,88 +468,6 @@ export function devPaneOf<T extends { tab: string; name: string }>(
     (pane) => pane.tab === routine.tab || pane.tab === routine.pane
   );
   return alone.length === 1 ? alone[0] : null;
-}
-
-/**
- * The long-running processes of a project
- *
- * They are the `processes` blocks of its meta.json files: each key names a
- * process, with the `command` it runs (or the `routine` of the same file to
- * run instead), its `profiles`, and `auto: false` for
- * one that only starts when named. A process is called after its app, or
- * `<app>-<key>` when the app defines several; in the project's own meta.json
- * it is called by its key.
- *
- * The project chooses where each thing runs by where it writes it: a routine
- * named by a pane starts in that pane, a process starts in the runner. A
- * project with no `processes` block has no process, and runs in its panes.
- *
- * @param metas - The meta.json files of the project and of its apps
- * @param project - The project, for its path
- * @returns The processes, the ones in a folder called `db` first
- */
-export function processesOf(
-  metas: { path: string; meta: any }[],
-  project: { path: string; routines: PaneRoutine[] }
-): ProcessDef[] {
-  const found: ProcessDef[] = metas.flatMap(({ path, meta }) => {
-    const entries = Object.entries(meta?.processes ?? {}).filter(
-      ([, value]: [string, any]) =>
-        typeof value?.command === 'string' || typeof value?.routine === 'string'
-    );
-    const app = meta?.name ?? path.split('/').pop();
-    const nameOf = (key: string) =>
-      path === project.path ? key : entries.length === 1 ? app : `${app}-${key}`;
-    // One check or a list of them; only the kinds the runner knows
-    const checksOf = (value: any): HealthCheck[] =>
-      (Array.isArray(value) ? value : value ? [value] : [])
-        .map((check: any): HealthCheck | null =>
-          typeof check?.http === 'string'
-            ? { http: check.http }
-            : Number.isInteger(check?.port)
-              ? { port: check.port }
-              : typeof check?.command === 'string'
-                ? { command: check.command }
-                : null
-        )
-        .filter((check: HealthCheck | null): check is HealthCheck => check !== null);
-    return entries.map(([key, value]: [string, any]) => ({
-      name: nameOf(key),
-      command: typeof value.command === 'string' ? value.command : null,
-      routine: typeof value.command === 'string' ? null : value.routine,
-      path,
-      profiles: Array.isArray(value.profiles) ? value.profiles : [],
-      isAuto: value.auto !== false,
-      ...(typeof value.revive === 'boolean' ? { isRevived: value.revive } : {}),
-      ...(checksOf(value.health).length > 0 ? { health: checksOf(value.health) } : {}),
-      ...(['no', 'on-failure', 'always'].includes(value.restart) ? { restart: value.restart } : {}),
-      // A key of the same file is that process; anything else is a full name
-      ...(Array.isArray(value.after) && value.after.length > 0
-        ? {
-            after: value.after.map((other: string) =>
-              entries.some(([sibling]) => sibling === other) ? nameOf(other) : other
-            ),
-          }
-        : {}),
-    }));
-  });
-
-  const isDatabase = (entry: ProcessDef) => entry.path.split('/').pop() === 'db';
-  return [...found.filter(isDatabase), ...found.filter((entry) => !isDatabase(entry))];
-}
-
-/**
- * Count the processes of a project that run in its runner
- *
- * @param project - The project
- * @returns `3/8`; empty when the project defines no process
- */
-export async function readProcessCount(project: Project): Promise<string> {
-  if (project.processes.length === 0) return '';
-  const running = (await readRunner(project.name, project.processes)).filter(
-    (entry) => entry.state === 'running'
-  ).length;
-  return `${running}/${project.processes.length}`;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -752,7 +653,6 @@ async function readMachineRows(machine: Machine): Promise<Row[] | null> {
       branch: entry.branch ?? '',
       org: isProject ? entry.org || 'none' : '',
       changes: entry.changes ?? '',
-      dev: entry.running ?? entry.dev ?? '',
       project: isProject
         ? {
             name: entry.name,
@@ -762,7 +662,6 @@ async function readMachineRows(machine: Machine): Promise<Row[] | null> {
             apps: entry.apps ?? [],
             routines: entry.routines ?? [],
             tabs: entry.tabs ?? [],
-            processes: entry.processes ?? [],
             tags: entry.tags ?? [],
             groups: entry.groups ?? [],
             branch: entry.branch ?? '',
@@ -808,7 +707,6 @@ async function readMachineRows(machine: Machine): Promise<Row[] | null> {
       branch: '',
       org: '',
       changes: '',
-      dev: '',
       project: null,
       workspace: session,
     });
@@ -875,7 +773,6 @@ function buildRows(projects: Project[], server: ServerState): Row[] {
     branch: project.branch,
     org: project.org || 'none',
     changes: project.changes,
-    dev: project.dev ?? '',
     project,
     workspace:
       server.workspaces.find(
@@ -900,7 +797,6 @@ function buildRows(projects: Project[], server: ServerState): Row[] {
         branch: '',
         org: '',
         changes: '',
-        dev: '',
         project: null,
         workspace,
       });
@@ -941,7 +837,6 @@ const COLUMNS: { title: string; width: number; cell: (row: Row) => string }[] =
     { title: 'ORG', width: 17, cell: (row) => row.org || '-' },
     { title: 'BRANCH', width: 14, cell: (row) => row.branch || '-' },
     { title: 'CHANGES', width: 10, cell: (row) => row.changes || '-' },
-    { title: 'PROCS', width: 7, cell: (row) => row.dev || '-' },
     { title: 'STATUS', width: 14, cell: statusOf },
     {
       title: 'TABS',
@@ -1022,7 +917,6 @@ const NARROW_HIDDEN: Record<string, string[]> = {
     'FOLDER',
     'ORG',
     'BRANCH',
-    'PROCS',
     'TABS',
     'PANES',
     'AGENTS',
@@ -1469,7 +1363,7 @@ const KEYS: [string, string][] = [
   ['<?>', 'All keys'],
   ['<enter>', 'Press'],
   ['<space>', 'Mark'],
-  ['<d>', 'Processes'],
+  ['<d>', 'Panes'],
   ['<v>', 'Views'],
   ['<t>', 'Tag/group'],
   ['<a>', 'Open only'],
@@ -1645,15 +1539,15 @@ function actionsFor(targets: Row[], allRows: Row[]): Action[] {
 }
 
 /**
- * Open the full-screen interface: the projects, and the processes of each
+ * Open the full-screen interface: the projects, and the panes of each
  *
- * `run projects` starts on the list of projects, `run project` on the
- * processes of the project it is run in. Both are the same interface: from a
- * project the list is one key away, and from the list a project's processes are.
+ * `run projects` starts on the list of projects, `run project` on the panes
+ * of the project it is run in. Both are the same interface: from a project
+ * the list is one key away, and from the list a project's panes are.
  *
  * @param root - Folder whose sub-folders are the projects
  * @param options - `theme`, `view` and `dryRun`, as the command takes them
- * @param start - The project whose processes to open on; none opens on the list
+ * @param start - The project whose panes to open on; none opens on the list
  */
 export async function openDashboard(
   root: string,
@@ -1691,37 +1585,17 @@ export async function openDashboard(
     )) as typeof process.stdout.write;
 
   try {
-    // One interface, two screens: the projects, and the processes of one of
-    // them. Each asks for the other; `run project` starts on the second.
-    let panel: Project | null = start ?? null;
-    let select: string | null = null;
-      while (true) {
-      if (panel) {
-        const { renderPanel } = await import('./panel.tsx');
-        const outcome = await renderPanel(panel, readSettings().theme ?? themeName);
-        // The dashboard takes the mouse back: the panel leaves it to the terminal
-        Deno.stdout.writeSync(encoder.encode('\x1b[?1000h\x1b[?1006h'));
-        paintBackground(THEMES[readSettings().theme ?? themeName] ?? THEMES[themeName]);
-        select = panel.name;
-          panel = null;
-        if (outcome === 'reload') isRestartRequested = true;
-        if (outcome === 'quit' || outcome === 'reload') break;
-      }
-      panelRequest = null;
-      const app = render(
-        <Dashboard
-          root={root}
-          isDryRun={options.dryRun ?? false}
-          initialTheme={readSettings().theme ?? themeName}
-          initialView={startView}
-          initialSelect={select}
-        />,
-        { exitOnCtrlC: false }
-      );
-      await app.waitUntilExit();
-      if (!panelRequest) break;
-      panel = panelRequest;
-    }
+    const app = render(
+      <Dashboard
+        root={root}
+        isDryRun={options.dryRun ?? false}
+        initialTheme={themeName}
+        initialView={startView}
+        initialPanes={start?.name ?? null}
+      />,
+      { exitOnCtrlC: false }
+    );
+    await app.waitUntilExit();
   } finally {
     process.stdout.write = write;
     Deno.stdout.writeSync(
@@ -1746,23 +1620,19 @@ export async function openDashboard(
 /** Set when the person asks for a restart; read once the dashboard has left */
 let isRestartRequested = false;
 
-// The project whose processes panel was asked for: the dashboard leaves, the
-// panel shows, and the dashboard comes back when the panel is left
-let panelRequest: Project | null = null;
-
 function Dashboard({
   root,
   isDryRun,
   initialTheme,
   initialView,
-  initialSelect = null,
+  initialPanes = null,
 }: {
   root: string;
   isDryRun: boolean;
   initialTheme: string;
   initialView: string | null;
-  /** The project to put the cursor on, coming back from its processes */
-  initialSelect?: string | null;
+  /** The project whose panes to show first (`run project`); null shows the list */
+  initialPanes?: string | null;
 }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
@@ -2051,11 +1921,6 @@ function Dashboard({
             ticks.current % 5 === 0
               ? await readChanges(project.path)
               : project.changes,
-          // One question to the runner per project: with the changes
-          dev:
-            ticks.current % 5 === 0 || project.dev === undefined
-              ? await readProcessCount(project)
-              : project.dev,
         }))
       )
     );
@@ -2121,15 +1986,16 @@ function Dashboard({
   const cursor = Math.min(selected, Math.max(rows.length - 1, 0));
   const current: Row | undefined = rows[cursor];
 
-  // Coming back from a project's processes: the cursor on that project
-  // The list fills and sorts itself for a few seconds: the cursor follows the
-  // project until the person presses a key
-  const pinned = useRef<string | null>(initialSelect);
+  // `run project`: the panes of that project, as soon as its row is there.
+  // The cursor stays on it, so `esc` comes back to the list on that project
+  const pinned = useRef<string | null>(initialPanes);
   useEffect(() => {
     if (!pinned.current) return;
     const at = rows.findIndex((row) => row.name === pinned.current && !row.remote);
     if (at === -1) return;
     setSelected(at);
+    pinned.current = null;
+    showPanes(rows[at]);
   }, [rows]);
 
   // Marked rows are the target when there are any; else the row under the cursor
@@ -2147,18 +2013,11 @@ function Dashboard({
     }
   };
 
-  // A pane routine that is also a process runs in the runner, not in its pane
-  const isProcess = (row: Row, routine: PaneRoutine) =>
-    (row.project?.processes ?? []).some(
-      (entry) => entry.path === routine.path && entry.routine === routine.routine
-    );
-  const paneRoutinesOf = (row: Row) =>
-    (row.project?.routines ?? []).filter((routine) => !isProcess(row, routine));
+  const paneRoutinesOf = (row: Row) => row.project?.routines ?? [];
 
   const startRow = async (
     row: Row,
-    only: string[] | null,
-    processes: string[] = []
+    only: string[] | null
   ): Promise<string | null> => {
     if (isDryRun) return null;
     const all = paneRoutinesOf(row);
@@ -2184,11 +2043,7 @@ function Dashboard({
           )
         : runSelf(command, row.project!.path);
     const init = await there(args);
-    if (!init.isOk) return lastLine(init.output);
-    if (processes.length === 0) return null;
-    // The processes start in the runner: no pane, no tab
-    const dev = await there(['process', 'start', '--only', processes.join(',')]);
-    return dev.isOk ? null : lastLine(dev.output);
+    return init.isOk ? null : lastLine(init.output);
   };
 
   // `skipped` lists the routines not to start, by their key in the question;
@@ -2217,12 +2072,7 @@ function Dashboard({
                     ({ tab, pane }) =>
                       !skipped.includes(`${row.key}/${tab}/${pane}`)
                   )
-                  .map(({ tab, pane }) => `${tab}/${pane}`),
-            skipped === null
-              ? []
-              : (row.project?.processes ?? [])
-                  .filter(({ name }) => !skipped.includes(`${row.key}/@dev/${name}`))
-                  .map(({ name }) => name)
+                  .map(({ tab, pane }) => `${tab}/${pane}`)
           );
           if (failure) failures.push(`${row.name}: ${failure}`);
         }
@@ -2279,13 +2129,7 @@ function Dashboard({
       ? action.rows
           .filter((row) => !row.workspace)
           .flatMap((row) => [
-            // The processes, which start in the runner, then the panes
-            // that name any other routine
-            ...(row.project?.processes ?? []).map((entry) => ({
-              key: `${row.key}/@dev/${entry.name}`,
-              text: `${row.name}  ${entry.name}: ${whatRuns(entry).slice(0, 40)} (runner)`,
-              profiles: entry.profiles,
-            })),
+            // Every pane that names a routine
             ...paneRoutinesOf(row).map(({ tab, pane, routine, profiles }) => ({
               key: `${row.key}/${tab}/${pane}`,
               text: `${row.name}  ${pane}: ${routine}`,
@@ -2391,25 +2235,17 @@ function Dashboard({
     if (targets.length === 0) return;
     const { kind, label } = BUTTONS[index];
     const action = actions.find((candidate) => candidate.kind === kind);
-    // Open on one project that is already open goes inside it: its processes.
-    // The tabs and panes of its terminal are not shown here: the terminal shows them.
+    // Open on one project that is already open goes inside it: its tabs and
+    // panes, where its routines are started
     if (!action && kind === 'open' && targets.length === 1 && targets[0].workspace) {
-      const inside = targets[0];
-      if (inside.remote) {
-        setMessage(`${inside.name} is on ${inside.machine}: open its processes there, with run project`);
-      } else if (inside.project?.processes.length) {
-        panelRequest = inside.project;
-        exit();
-      } else {
-        setMessage(`${inside.name} has no process: its meta.json has no "processes" block`);
-      }
+      showPanes(targets[0]);
       return;
     }
     if (!action) {
       setMessage(
         kind === 'open'
           ? targets.some((row) => row.workspace)
-            ? `${names(targets)} already open: p shows its panes`
+            ? `${names(targets)} already open: d shows its panes`
             : `${names(targets)} defines no workspace`
           : targets.every(isOwn)
             ? 'this dashboard runs in that workspace, so it stays'
@@ -2638,18 +2474,6 @@ function Dashboard({
       return;
     }
 
-    if (viewing && input === 'd') {
-      // The other screen of the same project: its processes
-      if (viewing.remote) {
-        setMessage(`${viewing.name} is on ${viewing.machine}: open its processes there, with run project`);
-      } else if (!viewing.project?.processes.length) {
-        setMessage(`${viewing.name} has no process`);
-      } else {
-        panelRequest = viewing.project;
-        exit();
-      }
-      return;
-    }
     if (viewing) {
       const last = Math.max(paneItems.length - 1, 0);
       const at = Math.min(paneSelected, last);
@@ -2851,14 +2675,9 @@ function Dashboard({
       );
       setSelected(Math.min(cursor + 1, rows.length - 1));
     } else if (input === 'd' && current) {
-      if (current.remote) {
-        setMessage(`${current.name} is on ${current.machine}: open its processes there, with run project`);
-      } else if (!current.project?.processes.length) {
-        setMessage(`${current.name} has no process`);
-      } else {
-        panelRequest = current.project;
-        exit();
-      }
+      // Its tabs and panes: what each runs, and its routines to start
+      if (current.workspace) showPanes(current);
+      else setMessage(`${current.name} is not open: Open builds its tabs`);
     } else if (input === 'R') {
       // Leave, then start again from the code on disk
       isRestartRequested = true;
@@ -3007,7 +2826,6 @@ function Dashboard({
           ['<enter>', tabOpen === null && !isFlat ? 'Its panes' : 'Routine'],
           ['<f>', isFlat ? 'By tab' : 'All panes'],
           ['<esc>', 'Back'],
-          ['<d>', 'Processes'],
           ['<s>', 'Start'],
           ['<S>', 'Start all'],
           ['<o>', 'Sort'],
@@ -3460,8 +3278,6 @@ function Dashboard({
           { text: 'Sort   ', color: theme.dim },
           { text: '<,> ', color: theme.key, bold: true },
           { text: 'Columns   ', color: theme.dim },
-          { text: '<d> ', color: theme.key, bold: true },
-          { text: 'Processes   ', color: theme.dim },
           { text: '<esc> ', color: theme.key, bold: true },
           { text: 'Back', color: theme.dim },
         ]
@@ -3554,11 +3370,6 @@ export default async function projects(program: any) {
             discoverProjects(root),
             readServerState(),
           ]);
-          await Promise.all(
-            found.map(async (project) => {
-              project.dev = await readProcessCount(project);
-            })
-          );
           const saved = readSettings();
           const name = options.view ?? saved.startView;
           const view = name ? saved.views?.[name] : undefined;
@@ -3588,12 +3399,10 @@ export default async function projects(program: any) {
                 repo: row.project?.repo || null,
                 branch: row.branch || null,
                 changes: row.changes || null,
-                running: row.dev || null,
                 tags: row.tags,
                 groups: row.groups,
                 apps: row.project?.apps ?? [],
                 routines: row.project?.routines ?? [],
-                processes: row.project?.processes ?? [],
                 tabs: row.project?.tabs ?? [],
                 workspace: row.workspace
                   ? {
