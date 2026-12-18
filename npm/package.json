@@ -1,7 +1,7 @@
 {
   "name": "@ghostmind-dev/run",
-  "version": "0.24.0",
-  "description": "A CLI toolkit for Ghostmind projects: a projects dashboard, project workspaces, routines, and more",
+  "version": "0.25.0",
+  "description": "A CLI toolkit for Ghostmind projects: a projects dashboard, project sessions in Rex, routines, and more",
   "license": "MIT",
   "type": "module",
   "bin": {

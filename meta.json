@@ -5,52 +5,64 @@
   "routines": {
     "check": "deno check run/bin/cmd.ts",
     "test": "deno test  --allow-all run/test/units.ts",
-    "workspace_init": "run workspace init run",
-    "workspace_attach": "run workspace attach run",
-    "workspace_terminate": "run workspace terminate run",
     "install": "deno install -A -f -g -n run run/bin/cmd.ts",
-    "echo": "echo ${SRC}"
+    "echo": "echo ${SRC}",
+    "session_init": "run session init run",
+    "session_attach": "run session attach run",
+    "session_terminate": "run session terminate run"
   },
   "rex": {
-    "workspaces": [
+    "sessions": [
       {
         "label": "run",
         "color": "blue",
         "tabs": [
           {
             "label": "claude",
+            "icon": "✳️",
             "prefix": false,
             "layout": "compact",
             "compact": {
               "type": "single",
-              "panes": ["main"]
+              "panes": [
+                "main"
+              ]
             }
           },
           {
             "label": "projects",
+            "icon": "📋",
             "prefix": false,
             "layout": "compact",
             "compact": {
               "type": "single",
-              "panes": ["main"]
+              "panes": [
+                "main"
+              ]
             }
           },
           {
             "label": "k9s",
+            "icon": "☸️",
             "prefix": false,
             "layout": "compact",
             "compact": {
               "type": "single",
-              "panes": ["main"]
+              "panes": [
+                "main"
+              ]
             }
           },
           {
             "label": "terminal",
+            "icon": "💻",
             "prefix": false,
             "layout": "compact",
             "compact": {
               "type": "single",
-              "panes": ["main"]
+              "panes": [
+                "main"
+              ]
             }
           }
         ]

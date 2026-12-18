@@ -61,7 +61,6 @@ program.version(
 ////////////////////////////////////////////////////////////////////////////////
 
 import commandMcp from '../lib/mcp.ts';
-import commandProcess from '../lib/process.ts';
 import commandWorkspace from '../lib/workspace.ts';
 import commandPlugins from '../lib/plugins.tsx';
 import commandProjects from '../lib/projects.tsx';
@@ -136,7 +135,6 @@ function deprecationWarning(what: string) {
 ////////////////////////////////////////////////////////////////////////////////
 
 commandMcp(program);
-await commandProcess(program);
 await commandWorkspace(program);
 await commandPlugins(program);
 await commandProjects(program);

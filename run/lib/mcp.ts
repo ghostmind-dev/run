@@ -16,7 +16,12 @@ import { stdin } from 'node:process';
 import { runSelf } from './projects.tsx';
 
 /** The skills served, by the folder that holds each one's SKILL.md */
-const SKILLS = ['run', 'processes'];
+const SKILLS = ['run'];
+
+// Loaded only by `run mcp`, and named in a way that is not resolved when any
+// other command starts: an installed `run` asked the npm registry on every call
+const SDK: string = ['npm:', '@modelcontextprotocol/server@2.4.0'].join('');
+const ZOD: string = ['npm:', 'zod@4.2.0'].join('');
 
 /** A routine run through a tool ends by itself, or is ended after this long */
 const ROUTINE_MS = 120_000;
@@ -49,12 +54,12 @@ async function readSkills(): Promise<Record<string, string>> {
  * @param root - Folder whose sub-folders are the projects
  */
 export async function serveMcp(root: string): Promise<void> {
-  const { McpServer } = await import('npm:@modelcontextprotocol/server@2.4.0');
-  const { serveStdio } = await import('npm:@modelcontextprotocol/server@2.4.0/stdio');
+  const { McpServer } = await import(`${SDK}`);
+  const { serveStdio } = await import(`${SDK}/stdio`);
   const { memorySkillFiles, SkillsExtension } = await import(
-    'npm:@modelcontextprotocol/server@2.4.0/ext/skills'
+    `${SDK}/ext/skills`
   );
-  const { z } = await import('npm:zod@4.2.0');
+  const { z } = await import(`${ZOD}`);
 
   const version: string = JSON.parse(
     await (async () => {
@@ -84,7 +89,7 @@ export async function serveMcp(root: string): Promise<void> {
       'projects_list',
       {
         description:
-          'Every project under the root: name, machine, status (here, open, closed), path, folder, org and repo, branch, changes (uncommitted files, commits to push or pull), running (its processes running out of how many, "3/8"), tags, groups, apps and processes. Ask this before reading folders. `view` narrows to a saved view.',
+          'Every project under the root: name, machine, status (here, open, closed: whether its Rex session is open), its session label, path, folder, org and repo, branch, changes (uncommitted files, commits to push or pull), tags, groups, apps, the routines its panes name, its tabs and its open session. Ask this before reading folders. `view` narrows to a saved view.',
         inputSchema: z.object({ view: z.string().optional().describe('a saved view of the dashboard') }),
       },
       async ({ view }: { view?: string }) =>
@@ -92,90 +97,46 @@ export async function serveMcp(root: string): Promise<void> {
     );
 
     server.registerTool(
-      'process_status',
+      'session_status',
       {
         description:
-          "What each long-running process of a project is doing, from the runner: state (running, exited, stopped, waiting, down), healthState (healthy, starting, unhealthy, none) and healthNote, restarts, since, lastOutput, trouble (a recent error line of its output: a hint, not a state) and its log file. Without `project`: one entry per project on this machine. `state` says whether it is up; `healthState` says whether it works, when it defines checks.",
-        inputSchema: z.object({
-          project: z.string().optional().describe('the project by name; none asks every project'),
-        }),
+          "What runs in a project's Rex session: each pane that names a routine, with its tab, its profiles, and its state (running, idle, not open) and the command it runs now. `isOpen` false: the session is not open, nothing runs in it. Read this before starting anything.",
+        inputSchema: z.object({ project: z.string().describe('the project, or its session, by name') }),
       },
-      async ({ project }: { project?: string }) =>
-        answer(await run(['process', 'status', ...(project ? [project] : ['--all']), '--json', '--root', root]))
+      async ({ project }: { project: string }) =>
+        answer(await run(['session', 'status', project, '--json']))
     );
 
     server.registerTool(
-      'process_logs',
+      'session_open',
       {
         description:
-          'The end of the output of one process of a project, or of all of them together in the order the lines came when `process` is left out. Read this before concluding that something is broken.',
-        inputSchema: z.object({
-          project: z.string().describe('the project by name'),
-          process: z.string().optional().describe('one process; none reads them all together'),
-          lines: z.number().int().min(1).max(2000).optional().describe('how many lines (default 80)'),
-        }),
+          "Open a project's Rex session: every tab and pane its meta.json files describe, with nothing started. Tabs that exist are left as they are. The person is not moved to it.",
+        inputSchema: z.object({ project: z.string().describe('the project, or its session, by name') }),
       },
-      async ({ project, process: name, lines }: { project: string; process?: string; lines?: number }) =>
-        answer(
-          await run([
-            'process', 'logs', project, ...(name ? [name] : []),
-            '--lines', String(lines ?? 80), '--json', '--root', root,
-          ])
-        )
+      async ({ project }: { project: string }) =>
+        answer(await run(['session', 'init', project, '--all', '--no-focus']))
     );
 
     server.registerTool(
-      'process_start',
+      'session_start',
       {
         description:
-          "Start processes of ONE project in its runner; what already runs is left alone. With neither `only` nor `profile` it starts every automatic process of that project. There is no way to start every project from here. Start only when the person asked for processes to run. `dryRun` says what would start and starts nothing.",
+          "Type the routines of a project's panes into them, in its Rex session: the routines of one profile, or all of them without one. Only idle panes are typed into; a pane that already runs something is left as it is, so nothing runs twice. The session is opened first when it is not. Start only what the person asked to run. `dryRun` says what would start and types nothing.",
         inputSchema: z.object({
-          project: z.string().describe('the project by name'),
-          only: z.array(z.string()).optional().describe('only these processes'),
-          profile: z.string().optional().describe('only the processes of this profile'),
+          project: z.string().describe('the project, or its session, by name'),
+          profile: z.string().optional().describe('only the routines of this profile'),
           dryRun: z.boolean().optional(),
         }),
       },
-      async (args: { project: string; only?: string[]; profile?: string; dryRun?: boolean }) =>
+      async (args: { project: string; profile?: string; dryRun?: boolean }) =>
         answer(
           await run([
-            'process', 'start', args.project,
-            ...(args.only?.length ? ['--only', args.only.join(',')] : []),
-            ...(args.profile ? ['--profile', args.profile] : []),
+            'session', 'start', args.project,
+            ...(args.profile ? [args.profile] : []),
             ...(args.dryRun ? ['--dry-run'] : []),
-            '--root', root,
           ])
         )
-    );
-
-    server.registerTool(
-      'process_stop',
-      {
-        description:
-          'Stop processes of one project. With `only`, those processes; without it, all of them and its runner. A watcher started with --cleanup=false leaves its pods in the cluster. Stop only what the person asked to stop.',
-        inputSchema: z.object({
-          project: z.string().describe('the project by name'),
-          only: z.array(z.string()).optional().describe('only these processes'),
-        }),
-      },
-      async ({ project, only }: { project: string; only?: string[] }) =>
-        answer(
-          await run(['process', 'stop', project, ...(only?.length ? ['--only', only.join(',')] : []), '--root', root])
-        )
-    );
-
-    server.registerTool(
-      'process_restart',
-      {
-        description:
-          'Stop then start the named processes of one project, from its meta.json as it is now. This is how a dev app is restarted (a pod that must read a new secret, a watcher gone stale): never with kubectl or a second skaffold.',
-        inputSchema: z.object({
-          project: z.string().describe('the project by name'),
-          processes: z.array(z.string()).min(1).describe('the processes to restart'),
-        }),
-      },
-      async ({ project, processes }: { project: string; processes: string[] }) =>
-        answer(await run(['process', 'restart', project, ...processes, '--root', root]))
     );
 
     server.registerTool(
@@ -202,7 +163,7 @@ export async function serveMcp(root: string): Promise<void> {
       'routine_run',
       {
         description:
-          `Run one routine of a folder's meta.json and return what it printed. For a routine that ends by itself (a test, a migration, a build, a check): it is ended after ${ROUTINE_MS / 1000} seconds. A routine that keeps running (dev, dev_keep, a watcher, a console) is a process: start it with process_start, never here.`,
+          `Run one routine of a folder's meta.json and return what it printed. For a routine that ends by itself (a test, a migration, a build, a check): it is ended after ${ROUTINE_MS / 1000} seconds. A routine that keeps running (dev, dev_keep, a watcher, a console) belongs in its pane: start it with session_start, never here.`,
         inputSchema: z.object({
           path: z.string().describe('absolute path of the folder holding the meta.json'),
           routine: z.string().describe('the name of the routine'),
@@ -216,7 +177,7 @@ export async function serveMcp(root: string): Promise<void> {
               () =>
                 resolve({
                   isOk: false,
-                  output: `${routine} was still running after ${ROUTINE_MS / 1000} s and was left to end by itself: a routine that keeps running is a process`,
+                  output: `${routine} was still running after ${ROUTINE_MS / 1000} s and was left to end by itself: a routine that keeps running belongs in its pane`,
                   stdout: '',
                 }),
               ROUTINE_MS
